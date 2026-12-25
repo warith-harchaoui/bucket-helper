@@ -5,11 +5,11 @@ MCP tools, so any MCP-aware host (an agent runtime, an IDE integration, a
 custom shell) can call the bucket-helper utilities — upload, download,
 delete, exists, list, make-bucket, tempfile, strip-path — as first-class
 tools, against AWS S3 or any S3-compatible endpoint (MinIO, R2, B2, Spaces,
-Wasabi). Uses `fastapi-mcp` (https://github.com/tadata-org/fastapi_mcp): one
+Wasabi). Uses `fastmcp` (https://github.com/tadata-org/fastmcp): one
 wrapper publishes the whole existing HTTP surface, so the routes are never
 duplicated.
 
-Install the extra to pull in ``fastapi-mcp``::
+Install the extra to pull in ``fastmcp``::
 
     pip install "bucket-helper[mcp]"
 
@@ -25,8 +25,10 @@ Warith Harchaoui, Ph.D. — https://linkedin.com/in/warith-harchaoui/
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
+
 try:
-    from fastapi_mcp import FastApiMCP
+    from fastmcp import FastMCP
 except ImportError as exc:  # pragma: no cover - exercised only without the extra
     raise ImportError(
         'The MCP surface needs the [mcp] extra: pip install "bucket-helper[mcp]"'
@@ -37,22 +39,29 @@ from bucket_helper.api import app
 
 # Publish the HTTP endpoints (upload / download / delete / exists / list /
 # make-bucket / tempfile / strip-path) as MCP tools.
-mcp = FastApiMCP(
-    app,
+mcp = FastMCP.from_fastapi(
+    app=app,
     name="bucket-helper",
-    description=(
+    instructions=(
         "Bucket Helper MCP tools: upload, download, delete, exists, list, "
         "make-bucket, tempfile, strip-path against AWS S3 or any "
         "S3-compatible object storage (MinIO, R2, B2, Spaces, Wasabi). "
         "Credentials come from BUCKET_HELPER_CONFIG server-side or per call."
     ),
 )
-# Newer fastapi-mcp splits mount() into transport-specific mount_http(); fall back to
-# the legacy mount() so a range of fastapi-mcp versions keeps working.
-if hasattr(mcp, "mount_http"):
-    mcp.mount_http()
-else:  # pragma: no cover - legacy fastapi-mcp
-    mcp.mount()
+_mcp_app = mcp.http_app(path="/mcp", json_response=True)
+_orig_lifespan = app.router.lifespan_context
+
+
+@asynccontextmanager
+async def _mcp_lifespan(target_app):
+    async with _orig_lifespan(target_app), _mcp_app.lifespan(target_app):
+        yield
+
+
+app.router.lifespan_context = _mcp_lifespan
+for _route in _mcp_app.routes:
+    app.router.routes.append(_route)
 
 
 def main(argv: list[str] | None = None) -> None:

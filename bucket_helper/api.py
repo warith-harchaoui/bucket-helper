@@ -67,7 +67,16 @@ from pathlib import Path
 import botocore.exceptions
 
 try:
-    from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, Request, UploadFile
+    from fastapi import (
+        BackgroundTasks,
+        Depends,
+        FastAPI,
+        File,
+        Form,
+        HTTPException,
+        Request,
+        UploadFile,
+    )
     from fastapi.responses import FileResponse, JSONResponse
 except ImportError as exc:  # pragma: no cover
     raise ImportError(
@@ -269,15 +278,7 @@ def health() -> dict:
 # ---------------------------------------------------------------------------
 
 
-@app.post("/upload", tags=["actions"])
-def upload_endpoint(
-    background: BackgroundTasks,
-    file: UploadFile = File(..., description="File to upload."),
-    key: str | None = Form(
-        None, description="Destination key or 's3://bucket/key' URI (empty = auto)."
-    ),
-    content_type: str | None = Form(None, description="Override the S3 Content-Type header."),
-    # Per-request credentials (all optional — falls back to server default).
+def _cred_dep(
     s3_access_key: str | None = Form(None),
     s3_secret_key: str | None = Form(None),
     s3_bucket: str | None = Form(None),
@@ -287,10 +288,34 @@ def upload_endpoint(
     s3_prefix: str | None = Form(None),
     s3_use_path_style: str | None = Form(None),
     s3_verify_ssl: str | None = Form(None),
+) -> dict:
+    """FastAPI dependency resolving per-request S3 credentials once."""
+    return _resolve_cred(
+        {
+            "s3_access_key": s3_access_key,
+            "s3_secret_key": s3_secret_key,
+            "s3_bucket": s3_bucket,
+            "s3_https": s3_https,
+            "s3_region": s3_region,
+            "s3_endpoint_url": s3_endpoint_url,
+            "s3_prefix": s3_prefix,
+            "s3_use_path_style": s3_use_path_style,
+            "s3_verify_ssl": s3_verify_ssl,
+        }
+    )
+
+
+@app.post("/upload", tags=["actions"])
+def upload_endpoint(
+    background: BackgroundTasks,
+    file: UploadFile = File(..., description="File to upload."),
+    key: str | None = Form(
+        None, description="Destination key or 's3://bucket/key' URI (empty = auto)."
+    ),
+    content_type: str | None = Form(None, description="Override the S3 Content-Type header."),
+    cred: dict = Depends(_cred_dep),
 ) -> JSONResponse:
     """Upload a local file to S3. Returns the resulting ``s3://bucket/key`` URI."""
-    # Merge server-default + per-request credentials once, up front.
-    cred = _resolve_cred(locals())
     # Spool the multipart body to a temp dir first: boto3 wants a real path
     # on disk, and streaming avoids holding a large blob in memory.
     tmp = _new_tmpdir()
@@ -308,20 +333,11 @@ def upload_endpoint(
 @app.post("/delete", tags=["actions"])
 def delete_endpoint(
     key: str = Form(..., description="'s3://bucket/key' URI or bare key."),
-    s3_access_key: str | None = Form(None),
-    s3_secret_key: str | None = Form(None),
-    s3_bucket: str | None = Form(None),
-    s3_https: str | None = Form(None),
-    s3_region: str | None = Form(None),
-    s3_endpoint_url: str | None = Form(None),
-    s3_prefix: str | None = Form(None),
-    s3_use_path_style: str | None = Form(None),
-    s3_verify_ssl: str | None = Form(None),
+    cred: dict = Depends(_cred_dep),
 ) -> JSONResponse:
     """Delete an S3 object (idempotent)."""
-    # Resolve credentials, then dispatch straight to the library — S3's
-    # delete is idempotent, so no "not found" special-casing is needed.
-    cred = _resolve_cred(locals())
+    # Dispatch straight to the library — S3's delete is idempotent, so no
+    # "not found" special-casing is needed.
     delete(s3_address=key, cred=cred)
     return JSONResponse({"deleted": key})
 
@@ -329,21 +345,12 @@ def delete_endpoint(
 @app.post("/make-bucket", tags=["actions"])
 def make_bucket_endpoint(
     bucket: str = Form(..., description="Bucket name to create."),
-    s3_access_key: str | None = Form(None),
-    s3_secret_key: str | None = Form(None),
-    s3_bucket: str | None = Form(None),
-    s3_https: str | None = Form(None),
-    s3_region: str | None = Form(None),
-    s3_endpoint_url: str | None = Form(None),
-    s3_prefix: str | None = Form(None),
-    s3_use_path_style: str | None = Form(None),
-    s3_verify_ssl: str | None = Form(None),
+    cred: dict = Depends(_cred_dep),
 ) -> JSONResponse:
     """Create a bucket. No-op if it already belongs to the caller."""
     # We always report ``created: True`` even on the idempotent no-op path:
     # the library treats "already owned by you" as success, so from the
     # caller's point of view the bucket now exists either way.
-    cred = _resolve_cred(locals())
     make_bucket(bucket=bucket, cred=cred)
     return JSONResponse({"bucket": bucket, "created": True})
 
@@ -356,19 +363,10 @@ def make_bucket_endpoint(
 @app.post("/exists", tags=["reads"])
 def exists_endpoint(
     key: str = Form(..., description="'s3://bucket/key' URI or bare key."),
-    s3_access_key: str | None = Form(None),
-    s3_secret_key: str | None = Form(None),
-    s3_bucket: str | None = Form(None),
-    s3_https: str | None = Form(None),
-    s3_region: str | None = Form(None),
-    s3_endpoint_url: str | None = Form(None),
-    s3_prefix: str | None = Form(None),
-    s3_use_path_style: str | None = Form(None),
-    s3_verify_ssl: str | None = Form(None),
+    cred: dict = Depends(_cred_dep),
 ) -> JSONResponse:
     """Return ``{"exists": true|false}`` for the given key."""
-    # Pure read: resolve creds, probe existence, hand back a JSON bool.
-    cred = _resolve_cred(locals())
+    # Pure read: probe existence, hand back a JSON bool.
     return JSONResponse({"exists": exists(s3_address=key, cred=cred)})
 
 
@@ -379,20 +377,9 @@ def list_endpoint(
     # --prefix "", could not be listed over HTTP.
     prefix: str = Form("", description="Key prefix in the default bucket; empty lists it all."),
     max_keys: int = Form(1000, description="Cap on the number of returned keys."),
-    s3_access_key: str | None = Form(None),
-    s3_secret_key: str | None = Form(None),
-    s3_bucket: str | None = Form(None),
-    s3_https: str | None = Form(None),
-    s3_region: str | None = Form(None),
-    s3_endpoint_url: str | None = Form(None),
-    s3_prefix: str | None = Form(None),
-    s3_use_path_style: str | None = Form(None),
-    s3_verify_ssl: str | None = Form(None),
+    cred: dict = Depends(_cred_dep),
 ) -> JSONResponse:
     """List keys under ``prefix`` in the default bucket."""
-    # Resolve creds, page through the prefix, and return the keys plus a
-    # convenience count so clients don't have to len() the list themselves.
-    cred = _resolve_cred(locals())
     # `truncated` is the difference between "that is all of them" and "that is
     # the first page". Without it a response of 1000 keys looks identical
     # whether the prefix holds exactly 1000 objects or fifty thousand, and
@@ -405,19 +392,10 @@ def list_endpoint(
 def download_endpoint(
     background: BackgroundTasks,
     key: str = Form(..., description="'s3://bucket/key' URI or bare key."),
-    s3_access_key: str | None = Form(None),
-    s3_secret_key: str | None = Form(None),
-    s3_bucket: str | None = Form(None),
-    s3_https: str | None = Form(None),
-    s3_region: str | None = Form(None),
-    s3_endpoint_url: str | None = Form(None),
-    s3_prefix: str | None = Form(None),
-    s3_use_path_style: str | None = Form(None),
-    s3_verify_ssl: str | None = Form(None),
+    cred: dict = Depends(_cred_dep),
 ):
     """Download an S3 object; the file is streamed back and cleaned up after."""
     # Stage the object on disk first, then let FileResponse stream it out.
-    cred = _resolve_cred(locals())
     tmp = _new_tmpdir()
     # Preserve the suffix — clients that stream the response benefit.
     ext = Path(key).suffix or ".bin"
@@ -445,15 +423,7 @@ def download_endpoint(
 def tempfile_endpoint(
     ext: str | None = Form(None, description="Extension for the generated name."),
     prefix: str | None = Form(None, description="Extra prefix under the default bucket."),
-    s3_access_key: str | None = Form(None),
-    s3_secret_key: str | None = Form(None),
-    s3_bucket: str | None = Form(None),
-    s3_https: str | None = Form(None),
-    s3_region: str | None = Form(None),
-    s3_endpoint_url: str | None = Form(None),
-    s3_prefix: str | None = Form(None),
-    s3_use_path_style: str | None = Form(None),
-    s3_verify_ssl: str | None = Form(None),
+    cred: dict = Depends(_cred_dep),
 ) -> JSONResponse:
     """
     Return ``{"s3_address": ..., "public_url": ...}`` for a fresh random key.
@@ -463,7 +433,6 @@ def tempfile_endpoint(
     generator — handy when the client wants to know *where* it will
     write before doing the upload itself.
     """
-    cred = _resolve_cred(locals())
     # Enter and immediately leave the context manager: we only want the
     # generated (address, url) pair. Nothing is uploaded, so the auto-delete
     # on exit is a harmless no-op against a key that was never written.
@@ -475,16 +444,7 @@ def tempfile_endpoint(
 @app.post("/strip-path", tags=["reads"])
 def strip_path_endpoint(
     address: str = Form(..., description="Full 's3://bucket/key' URI or bare key."),
-    s3_access_key: str | None = Form(None),
-    s3_secret_key: str | None = Form(None),
-    s3_bucket: str | None = Form(None),
-    s3_https: str | None = Form(None),
-    s3_region: str | None = Form(None),
-    s3_endpoint_url: str | None = Form(None),
-    s3_prefix: str | None = Form(None),
-    s3_use_path_style: str | None = Form(None),
-    s3_verify_ssl: str | None = Form(None),
+    cred: dict = Depends(_cred_dep),
 ) -> JSONResponse:
     """Return the key part of an ``s3://bucket/key`` address."""
-    cred = _resolve_cred(locals())
     return JSONResponse({"key": strip_s3_path(address, cred)})
