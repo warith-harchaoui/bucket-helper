@@ -63,7 +63,7 @@ cannot drift and one process serves both doors.
 Register it with Claude Code:
 
 ```bash
-claude mcp add bucket-helper --transport http http://127.0.0.1:8000/mcp
+claude mcp add bucket-helper --transport http http://127.0.0.1:8006/mcp
 ```
 
 **An agent holding these tools can write to, and delete from, the user's

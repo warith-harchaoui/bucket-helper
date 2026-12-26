@@ -284,7 +284,7 @@ de trois façons au-delà des fonctions Python elles-mêmes :
 - **HTTP FastAPI** : `uvicorn bucket_helper.api:app --host 0.0.0.0 --port 8000` (extra `[api]`).
 - **MCP** : `bucket-helper-mcp` expose la même surface HTTP comme outils MCP
   pour tout hôte agentique compatible (extra `[mcp]`). Il sert l'API avec le
-  point MCP `/mcp` sur `127.0.0.1:8000` ; `BUCKET_HELPER_HOST` et
+  point MCP `/mcp` sur `127.0.0.1:8006` ; `BUCKET_HELPER_HOST` et
   `BUCKET_HELPER_PORT` changent cette adresse.
 
 Il n'y a qu'une seule ligne de commande, construite avec click : le jumeau

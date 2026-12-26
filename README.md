@@ -280,7 +280,7 @@ beyond the Python functions themselves:
 - **FastAPI HTTP**: `uvicorn bucket_helper.api:app --host 0.0.0.0 --port 8000` (install `[api]` extra).
 - **MCP**: `bucket-helper-mcp` exposes the same HTTP surface as MCP tools for
   any MCP-aware agent host (install `[mcp]` extra). It serves the API and the
-  MCP endpoint `/mcp` on `127.0.0.1:8000`; `BUCKET_HELPER_HOST` and
+  MCP endpoint `/mcp` on `127.0.0.1:8006`; `BUCKET_HELPER_HOST` and
   `BUCKET_HELPER_PORT` change that address.
 
 There is one command line, built with click: the `bucket-helper-click` twin and
