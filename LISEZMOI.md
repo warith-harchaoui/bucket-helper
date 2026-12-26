@@ -106,11 +106,26 @@ La CLI est livrée avec l'installation de base.
 
 ## Configuration
 
-Un template prêt à remplir est committé dans [`settings.yaml.example`](https://github.com/warith-harchaoui/bucket-helper/blob/main/settings.yaml.example). Copiez-le en `settings.yaml` et éditez-le sur place : `settings.yaml` est gitignored, donc pas de secret committé par accident :
+Le paquet PyPI ne contient pas de modèle : ce bloc écrit `settings.yaml` (copie de [`settings.yaml.example`](https://github.com/warith-harchaoui/bucket-helper/blob/main/settings.yaml.example), présent dans le dépôt). Remplissez-le ensuite sur place ; dans un clone, `settings.yaml` est gitignored, donc pas de secret committé par accident.
 
 ```bash
-cp settings.yaml.example settings.yaml
-# puis éditez settings.yaml avec vos identifiants AWS / MinIO / R2 / B2
+cat > settings.yaml <<'YAML'
+# S3-compatible object storage credentials. Copy to settings.yaml and fill in —
+# settings.yaml is gitignored so real secrets never get committed.
+
+# Required
+s3_access_key: "AKIA-DUMMY-ACCESS-KEY"   # access key ID
+s3_secret_key: "your-secret-access-key-here"   # secret access key
+s3_bucket: "my-bucket"   # default bucket name
+s3_https: "https://my-bucket.s3.eu-west-3.amazonaws.com"   # base public URL for built objects (used by remote_tempfile)
+
+# Optional
+s3_region: "eu-west-3"   # AWS region; irrelevant for path-style MinIO etc.
+s3_endpoint_url: ""   # custom endpoint for S3-compatible storage (MinIO, R2, B2, Spaces, Wasabi); empty = AWS S3
+s3_prefix: ""   # default key prefix, path-like (e.g. "uploads")
+s3_use_path_style: "false"   # "true" to force path-style addressing (typical for MinIO with custom domains)
+s3_verify_ssl: "true"   # "false" to disable TLS verification (dev MinIO with self-signed cert, use sparingly)
+YAML
 ```
 
 Vous pouvez aussi écrire du JSON plutôt que du YAML, utiliser un `.env` ou définir des variables d'environnement : `bucket-helper` les essaie dans cet ordre via `os_helper.get_config`. Clés requises :
@@ -155,13 +170,29 @@ Mettez `s3_endpoint_url` à :
 
 Pour le catalogue complet d'exemples (uploads / téléchargements / listages, endpoints S3-compatibles tels que MinIO / R2 / B2 / Spaces / Wasabi, clés distantes temporaires à nettoyage automatique, miroir avec sftp-helper), voir [📋 EXEMPLES.md](https://github.com/warith-harchaoui/bucket-helper/blob/main/EXEMPLES.md).
 
+Pas de compte S3 ? Un MinIO local suffit (identifiants par défaut `minioadmin`) :
+
+```bash
+docker run -d --name minio -p 9000:9000 minio/minio server /data
+```
+
 ```python
 import bucket_helper as bh
 
-# Charger les identifiants : fichier JSON / YAML, puis .env, puis environnement (repli automatique dans cet ordre)
-cred = bh.credentials("path/to/settings.yaml")
+# Identifiants : un dict, ou bh.credentials("settings.yaml") qui lit le fichier, puis .env, puis l'environnement
+cred = {
+    "s3_access_key": "minioadmin",
+    "s3_secret_key": "minioadmin",
+    "s3_bucket": "my-bucket",
+    "s3_https": "http://localhost:9000/my-bucket",
+    "s3_endpoint_url": "http://localhost:9000",
+    "s3_use_path_style": "true",
+}
+bh.make_bucket("my-bucket", cred)
 
 # Uploader un fichier local
+with open("local.txt", "w") as handle:
+    handle.write("hello")
 uri = bh.upload("local.txt", cred, "folder/uploaded.txt")
 # uri == "s3://my-bucket/folder/uploaded.txt"
 
