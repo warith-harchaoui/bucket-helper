@@ -5,7 +5,7 @@ MCP tools, so any MCP-aware host (an agent runtime, an IDE integration, a
 custom shell) can call the bucket-helper utilities — upload, download,
 delete, exists, list, make-bucket, tempfile, strip-path — as first-class
 tools, against AWS S3 or any S3-compatible endpoint (MinIO, R2, B2, Spaces,
-Wasabi). Uses `fastmcp` (https://github.com/tadata-org/fastmcp): one
+Wasabi). Uses `fastmcp` (https://github.com/PrefectHQ/fastmcp): one
 wrapper publishes the whole existing HTTP surface, so the routes are never
 duplicated.
 
