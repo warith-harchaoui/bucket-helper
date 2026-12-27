@@ -74,6 +74,42 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 
+_REQUIRED_KEYS = ["s3_access_key", "s3_secret_key", "s3_bucket", "s3_https"]
+_OPTIONAL_KEYS = (
+    "s3_region",
+    "s3_endpoint_url",
+    "s3_prefix",
+    "s3_use_path_style",
+    "s3_verify_ssl",
+    "s3_retry_mode",
+)
+
+
+def _required_from_file(config_path: str | None) -> dict | None:
+    """Return the parsed config when a file under `config_path` holds every required key.
+
+    Parameters
+    ----------
+    config_path : str | None
+        Path to a JSON/YAML file or a directory containing one.
+
+    Returns
+    -------
+    dict | None
+        The whole parsed file (required and optional keys alike), or ``None``
+        when no file there holds every required key, so the environment is
+        the source to read.
+    """
+    if osh.emptystring(config_path):
+        return None
+    try:
+        return osh.get_config(
+            _REQUIRED_KEYS, "S3", config_path, env_files=[], allow_ambient_env=False
+        )
+    except RuntimeError:
+        return None
+
+
 def credentials(config_path: str | None = None) -> dict:
     """
     Retrieve S3 credentials from a configuration file, folder, or environment.
@@ -108,24 +144,47 @@ def credentials(config_path: str | None = None) -> dict:
       ``"adaptive"`` (also slows the send rate after throttling; AWS calls it
       experimental).
 
+    Optional keys come only from the source that supplied the required ones.
+    A file that holds every required key gets nothing from ``.env`` or the
+    environment; an ``S3_ENDPOINT_URL`` exported beside it is ignored, with
+    one warning that names the variable.
+
     Returns
     -------
     dict
         Credentials dict.
     """
-    required = ["s3_access_key", "s3_secret_key", "s3_bucket", "s3_https"]
-    cred = osh.get_config(required, "S3", config_path)
-    # Pick up optional keys best-effort from the environment so the bucket /
-    # MinIO endpoint can be configured the same way as the required keys
-    # without having to reach into os.environ from the caller.
-    for opt in (
-        "s3_region",
-        "s3_endpoint_url",
-        "s3_prefix",
-        "s3_use_path_style",
-        "s3_verify_ssl",
-        "s3_retry_mode",
-    ):
+    # Optional keys come only from the source that supplied the required ones.
+    # A file written for AWS next to an ``S3_ENDPOINT_URL`` left in the shell
+    # for a MinIO would otherwise sign requests to that MinIO with the AWS
+    # keys. The first call reads the file alone (no ``.env``, no process
+    # environment), which tells a file source from an environment source
+    # without guessing from the shape of the result.
+    cred = _required_from_file(config_path)
+    if cred is not None:
+        ignored = [
+            name
+            for opt in _OPTIONAL_KEYS
+            if opt not in cred
+            for name in (opt.upper(), opt)
+            if name in os.environ
+        ]
+        if ignored:
+            # Names only, never values: this line reaches logs and MCP hosts.
+            logger.warning(
+                "S3 credentials come from %s; ignoring environment variable(s) %s, "
+                "which belong to another source. Put the key in that file to use it.",
+                config_path,
+                ", ".join(ignored),
+            )
+        return cred
+
+    # ``osh.get_config`` tries the file again, then ``.env`` / the environment,
+    # and raises when no source holds every required key. It has merged any
+    # ``.env`` into ``os.environ`` by the time it returns, so the optional keys
+    # below read the same environment as the required ones.
+    cred = osh.get_config(_REQUIRED_KEYS, "S3", config_path)
+    for opt in _OPTIONAL_KEYS:
         if opt in cred:
             continue
         env_val = os.environ.get(opt.upper()) or os.environ.get(opt)

@@ -63,6 +63,33 @@ def test_credentials_missing_key_raises(tmp_path):
         bh.credentials(str(cfg))
 
 
+def test_a_file_without_endpoint_never_takes_the_shell_endpoint(monkeypatch, tmp_path, caplog):
+    """A file written for AWS next to an ``S3_ENDPOINT_URL`` left in the shell
+    for a MinIO: the AWS keys must never sign requests to the MinIO. Optional
+    keys come only from the source that supplied the required ones; the
+    ignored variable is named in one warning, its value never."""
+    stray = "https://minio.stray.example:9000"
+    monkeypatch.setenv("S3_ENDPOINT_URL", stray)
+    monkeypatch.setenv("S3_VERIFY_SSL", "false")
+    cfg = tmp_path / "s3_config.yaml"
+    cfg.write_text(yaml.safe_dump(CRED_KEYS))
+    with caplog.at_level("WARNING", logger="bucket_helper.main"):
+        cred = bh.credentials(str(cfg))
+    assert "s3_endpoint_url" not in cred
+    assert "s3_verify_ssl" not in cred
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 1, warnings
+    assert "S3_ENDPOINT_URL" in warnings[0] and "S3_VERIFY_SSL" in warnings[0]
+    assert stray not in caplog.text
+
+    # The environment still supplies optional keys when it supplied the
+    # required ones too.
+    for k, v in CRED_KEYS.items():
+        monkeypatch.setenv(k.upper(), v)
+    cred = bh.credentials(str(tmp_path / "absent"))
+    assert cred["s3_endpoint_url"] == stray
+
+
 # ---------------------------------------------------------------------------
 # Mocked S3 fixture
 # ---------------------------------------------------------------------------

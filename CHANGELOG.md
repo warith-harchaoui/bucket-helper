@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A settings file no longer borrows an endpoint from the shell.** Before this fix, a `settings.yaml` written for AWS took the `S3_ENDPOINT_URL` left in the shell for a MinIO server. The AWS keys then signed requests sent to that MinIO. Optional keys now come only from the source that supplied the four required ones: the file, or the environment when no file holds them. Beside a complete file, an exported variable is ignored. One warning names it, without its value. Whoever kept the endpoint in the shell next to a file now writes it in the file.
 - **The quick start runs as written.** `settings.yaml.example` is missing from the PyPI package, so its `cp` failed. A shell heredoc now writes the configuration file. The quick start opens on a local MinIO server ready to copy (`docker run`, credentials `minioadmin`). A test replays the block against moto, a mock of S3.
 - **`bucket-helper-mcp` without its extra prints one line.** A missing extra ended in a traceback that buried the install command. The command, `--help` included, now prints that command (`pip install "bucket-helper[mcp]"`) on one line and exits 1. A library import of the module raises `ImportError` as before.
 
