@@ -48,6 +48,18 @@ Le paquet a déjà connu quatorze versions sémantiques publiées sur PyPI, de `
 
 - **CRUD** contre AWS S3 ou tout point de terminaison compatible S3 :
   `upload`, `download`, `delete`, `exists`, `list_prefix`.
+- **Lots et dossiers** : `upload_many` / `download_many` déplacent une liste
+  de fichiers sous une seule barre de progression, avec les noms et l'ordre
+  d'arguments de sftp-helper. `upload` d'un dossier ou `download` d'un préfixe
+  terminé par `/` déplace une arborescence entière
+  ([détails](#lots-dossiers-et-taille-des-morceaux)).
+- **Des morceaux taillés pour chaque transfert**, proportionnés à l'objet puis
+  au débit mesuré, envoyés l'un après l'autre sur l'unique connexion partagée.
+- **Reprise, nouvelles tentatives, vérification** : un téléchargement coupé
+  repart des octets déjà sur le disque, un envoi coupé n'expédie que les
+  morceaux qui manquent à S3. `retries=3` couvre les erreurs réseau, tandis
+  que `download(..., sha256=...)` contrôle le résultat
+  ([détails](#reprise-nouvelles-tentatives-et-sha-256)).
 - **Écrire une fois, ne jamais écraser** : `upload(..., if_absent=True)` envoie une
   écriture conditionnelle S3 (`If-None-Match: *`) et lève `FileExistsError` quand la clé
   porte déjà un objet ; pour un stockage adressé par le contenu et deux écrivains concurrents.
@@ -170,10 +182,17 @@ Mettez `s3_endpoint_url` à :
 
 Pour le catalogue complet d'exemples (uploads / téléchargements / listages, endpoints S3-compatibles tels que MinIO / R2 / B2 / Spaces / Wasabi, clés distantes temporaires à nettoyage automatique, miroir avec sftp-helper), voir [📋 EXEMPLES.md](https://github.com/warith-harchaoui/bucket-helper/blob/main/EXEMPLES.md).
 
-Pas de compte S3 ? Un MinIO local suffit (identifiants par défaut `minioadmin`) :
+Pas de compte S3 ? Un MinIO local permet d'essayer (identifiants par défaut `minioadmin`). MinIO a cessé de publier son image communautaire en 2026, en archivant le code source du projet. Le bloc suivant compile la dernière version communautaire (2025-10-15) depuis ce code, en vingt à trente minutes. Cette version ne reçoit plus de correctif de sécurité : réservez-la aux essais locaux. Sur macOS, `brew install minio` puis `minio server ./minio-data` donne la même version.
 
 ```bash
-docker run -d --name minio -p 9000:9000 minio/minio server /data
+docker build -t minio-local - <<'EOF'
+FROM golang:1.24 AS build
+RUN CGO_ENABLED=0 go install github.com/minio/minio@RELEASE.2025-10-15T17-29-55Z
+FROM debian:stable-slim
+COPY --from=build /go/bin/minio /usr/local/bin/minio
+ENTRYPOINT ["minio"]
+EOF
+docker run -d --name minio -p 9000:9000 minio-local server /data
 ```
 
 ```python
@@ -237,6 +256,48 @@ arrivée : le surcoût est d'une seule clé. `bucket-helper list` émet un
 avertissement sur **stderr** quand un listing est tronqué (les clés restent sur
 stdout, les pipelines ne changent pas) et `POST /list` renvoie `truncated` à
 côté de `keys` et `count`.
+
+## Lots, dossiers et taille des morceaux
+
+`upload_many` et `download_many` prennent une liste de paires. Leurs noms comme l'ordre de leurs arguments sont ceux de sftp-helper : un lot écrit pour l'un tourne sur l'autre.
+
+```python
+bh.upload_many([("a.txt", "inbox/a.txt"), ("b.png", "inbox/b.png")], cred)
+bh.download_many([("inbox/a.txt", "back/a.txt")], cred, overwrite=False)
+```
+
+Une seule barre de progression couvre tout le lot. Avec `overwrite=False`, un fichier déjà en place avec la même taille est sauté, ce qui fait d'un appel répété une copie incrémentale. Un dossier passé à `upload` monte récursivement sous le préfixe nommé par `s3_address`, sans ses entrées cachées. Dans l'autre sens, une adresse terminée par `/` passée à `download` rapatrie les objets de ce préfixe dans un dossier local. Aucun de ces deux appels n'efface de fichier en face.
+
+Un gros objet voyage en morceaux, une requête chacun (S3 appelle cela un envoi multipart). bucket-helper dimensionne les morceaux de chacun :
+
+| Ce qui fixe la taille | Règle |
+|---|---|
+| Taille de l'objet | au moins taille / 10 000, la limite de morceaux d'AWS S3 comme de MinIO |
+| Débit mesuré | environ 10 s de transfert par morceau, 256 Mio au plus |
+| Pas encore de mesure | les 8 Mio de boto3 |
+| Bornes | de 5 Mio à 5 Gio |
+
+Chaque requête paie la pause de cadence, de 0,3 à 1,5 s. Avec un morceau de 10 s, cette attente reste sous le dixième du transfert. Les morceaux partent l'un après l'autre sur le client unique que `get_client_s3` garde pour chaque jeu d'identifiants, si bien qu'un transfert n'ouvre jamais de seconde connexion vers le serveur. Un fichier d'un morceau, ou de 8 Mio, part en un seul `PutObject`. Un fichier vide devient un objet vide, ce qu'AWS admet (« from zero to 50 TB »).
+
+## Reprise, nouvelles tentatives et SHA-256
+
+`upload` et `download` suivent le modèle d'`os_helper.download_file`, avec les drapeaux de sftp-helper :
+
+```python
+bh.download("big/model.bin", "model.bin", cred, retries=3, sha256="9f86d08...")
+bh.upload("model.bin", cred, "big/model.bin", resume=True)
+```
+
+| Drapeau | Défaut | Effet |
+|---|---|---|
+| `retries` | `3` | Tentatives supplémentaires après une erreur réseau, espacées d'une attente exponentielle tirée au hasard. Un refus, une clé absente ou un disque plein lèvent l'exception tout de suite. |
+| `resume` | `True` | Un téléchargement continue son `<fichier>.part` ; un envoi réutilise les morceaux que S3 détient déjà pour cette clé. `False` repart de zéro. |
+| `sha256` | aucun | SHA-256 attendu du fichier téléchargé. Un écart lève `ValueError` et jette le `.part`. |
+| `overwrite` | `True` | `False` saute un fichier déjà en place à la bonne taille. |
+
+Un téléchargement écrit dans `<fichier>.part`. Après une coupure, la tentative suivante demande les seuls octets manquants (`Range: bytes=N-`), dans le même appel ou dans un appel plusieurs jours après. L'ETag de l'objet, gardé dans `<fichier>.part.etag`, part en `If-Match`. Si l'objet a changé entre-temps, S3 refuse la plage : le téléchargement repart alors de zéro au lieu de coller deux versions. Le fichier terminé passe un contrôle de taille, ensuite de SHA-256 quand on en fournit un. Un renommage atomique lui donne enfin son nom définitif. `local_path` contient donc toujours un fichier complet.
+
+Un envoi plus gros qu'un morceau part en multipart. Quand un appel s'arrête à mi-chemin, l'appel suivant pour la même clé retrouve l'envoi inachevé (`ListMultipartUploads`, `ListParts`). Chaque morceau stocké dont l'ETag égale le MD5 de la même tranche du fichier local est gardé ; les autres repartent. L'objet n'apparaît qu'au succès de la dernière étape (`CompleteMultipartUpload`).
 
 ## Exemple MinIO
 
@@ -326,6 +387,27 @@ bucket-helper tempfile    --config settings.yaml --ext json --prefix runs
 bucket-helper strip-path  --config settings.yaml --address s3://my-bucket/path/to/obj
 ```
 
+### Sortie JSON pour les scripts et les agents
+
+Chaque commande imprime sa ligne simple par défaut. `--json` imprime à la place une enveloppe, le contrat que partagent les lignes de commande de la suite (`os_helper.envelope`) :
+
+```bash
+bucket-helper exists --config settings.yaml --key folder/uploaded.txt --json
+# imprime, indenté : {"ok": true, "data": true, "error": null}
+```
+
+| Commande | `data` sous `--json` |
+|---|---|
+| `upload` | l'URI `s3://bucket/key` (le préfixe pour un dossier) |
+| `download` | le chemin local écrit |
+| `exists` | `true` ou `false` |
+| `list` | `{"keys": [...], "truncated": false}` |
+| `delete`, `make-bucket` | la clé, le nom du bucket |
+| `strip-path` | la clé |
+| `tempfile` | `{"s3_address": ..., "public_url": ...}`, en JSON même sans `--json` |
+
+`ok` dit que la commande a tourné, pas que la réponse est oui. Un échec sous `--json` imprime `{"ok": false, "data": null, "error": {"type": ..., "message": ...}}`. Dans les deux modes, un échec venu de l'extérieur du code (un fichier, le réseau, un refus du stockage) imprime une ligne `Error: ...` sur stderr, sans trace d'appels. `exists` répond comme `grep`, avec le code 0 pour un objet présent, 1 pour un objet absent, 2 quand la vérification elle-même a échoué.
+
 ## Serveur HTTP
 
 ```bash
@@ -340,8 +422,9 @@ requête (`s3_access_key` / `s3_secret_key` / `s3_bucket` / `s3_https` / …).
 Routes : `GET /health`, puis un `POST` par verbe (`/upload`, `/download`,
 `/delete`, `/exists`, `/list`, `/make-bucket`, `/tempfile`, `/strip-path`),
 tous en champs de formulaire. Chacun répond en JSON sauf `/download`, qui renvoie
-le fichier en flux. Une adresse `s3://` mal formée ou un identifiant manquant
-donne 400 ; un échec côté S3 donne 502.
+le fichier en flux. Une adresse `s3://` mal formée, un identifiant manquant ou
+une clé de `/download` terminée par `/` donnent 400. Un `/download` d'une clé
+qui ne contient aucun objet donne 404. Tout autre échec côté S3 donne 502.
 
 ## Docker
 

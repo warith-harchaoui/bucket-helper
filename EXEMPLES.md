@@ -102,6 +102,31 @@ bh.delete("s3://my-bucket/invoices/2026/06.pdf", cred)
 Vous pouvez mélanger adresses `"s3://bucket/key"` et clés nues `"key"` :
 les clés nues se résolvent sous `cred["s3_bucket"]`.
 
+Dossiers et lots, avec les noms et l'ordre d'arguments de sftp-helper :
+
+```python
+# Un dossier entier sous un préfixe (entrées cachées sautées), puis retour
+bh.upload("site/", cred, "www/site")
+bh.download("www/site/", "site-copy", cred)  # "/" final = tous les objets du préfixe
+
+# Des fichiers épars, une seule barre ; overwrite=False saute ce qui est déjà là
+bh.upload_many([("a.txt", "inbox/a.txt"), ("b.png", "media/b.png")], cred, overwrite=False)
+bh.download_many([("inbox/a.txt", "back/a.txt"), ("media/b.png", "back/b.png")], cred)
+```
+
+Un transfert de dossier ajoute ou remplace des fichiers, sans toucher aux
+autres. Les morceaux de chaque objet suivent son poids, puis le débit
+mesuré (LISEZMOI, « Lots, dossiers et taille des morceaux »).
+
+Un transfert interrompu reprend quand le même appel est relancé. `retries`
+couvre les erreurs réseau au sein d'un appel ; `sha256` contrôle un
+téléchargement :
+
+```python
+bh.download("big/model.bin", "model.bin", cred, retries=5, sha256="9f86d08...")
+bh.upload("model.bin", cred, "big/model.bin")  # n'envoie que les morceaux absents de S3
+```
+
 ## Existence et listage
 
 ```python
@@ -242,13 +267,13 @@ Options:
 
 Commands:
   delete       Delete an S3 object (idempotent).
-  download     Download an S3 object to a local path.
-  exists       Return exit code 0 if the object exists, 1 otherwise.
+  download     Download an object, or every object under a prefix.
+  exists       Exit 0 if the object exists, 1 if not, 2 on failure.
   list         List keys under a prefix in the default bucket.
   make-bucket  Create a bucket (no-op if it already exists).
   strip-path   Extract the key part of an 's3://bucket/key' address.
   tempfile     Emit a unique random key + public URL (JSON).
-  upload       Upload a local file to S3.
+  upload       Upload a file, or a directory minus its hidden entries.
 ```
 
 Chaque verbe accepte `--config`, qui pointe sur un `settings.yaml` (ou sur
@@ -275,15 +300,32 @@ $ bucket-helper strip-path --address s3://my-bucket/path/to/obj
 path/to/obj
 ```
 
-Deux comportements à connaître avant de glisser tout cela dans un script :
+Avant de glisser ces commandes dans un script :
 
 - `exists` affiche `true` / `false` **et** sort en 1 quand l'objet est
   absent, de sorte que `if bucket-helper exists …; then` fonctionne
-  directement.
-- `list` plafonne à `--max-keys` (1000 par défaut) et, lorsqu'il touche ce
-  plafond, émet un avertissement sur **stderr** pendant que les clés
-  restent sur stdout : les pipelines ne sont pas perturbés et un `xargs`
-  sur la sortie ne rate plus silencieusement des objets.
+  directement. Une vérification qui n'a pas pu tourner sort en 2.
+- `list` s'arrête à la valeur de `--max-keys` (1000 par défaut). Quand il
+  atteint cette limite, il émet un avertissement sur **stderr** pendant que
+  les clés restent sur stdout : les pipelines ne sont pas perturbés, si
+  bien qu'un `xargs` sur la sortie ne rate plus d'objets en silence.
+- `--json`, sur n'importe quel verbe, imprime `{"ok", "data", "error"}` au
+  lieu de la ligne simple, pour un programme qui lit la réponse :
+
+```console
+$ bucket-helper list --prefix folder/ --max-keys 2 --json
+{
+  "ok": true,
+  "data": {
+    "keys": [
+      "folder/a.txt",
+      "folder/b.txt"
+    ],
+    "truncated": true
+  },
+  "error": null
+}
+```
 
 ## Dépannage
 

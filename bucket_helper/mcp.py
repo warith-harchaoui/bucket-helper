@@ -67,7 +67,19 @@ async def _mcp_lifespan(target_app: Any) -> AsyncIterator[None]:
     FastMCP's session manager only starts in its app's lifespan, which a mounted
     sub-app never gets: without this wrapper ``/mcp`` has no session manager
     to serve its requests.
+
+    Parameters
+    ----------
+    target_app : fastapi.FastAPI
+        The app being started, handed to both lifespans.
+
+    Yields
+    ------
+    None
+        Control while the server runs; both lifespans close on exit.
     """
+    # The API's lifespan outside, FastMCP's inside: MCP sessions close
+    # before the API tears down what they use.
     async with _orig_lifespan(target_app), _mcp_app.lifespan(target_app):
         yield
 
@@ -85,14 +97,29 @@ def main(argv: list[str] | None = None) -> None:
     Local-first: binds to loopback by default (override with ``--host`` /
     ``--port`` or ``BUCKET_HELPER_HOST`` / ``BUCKET_HELPER_PORT``). A click command,
     so ``--help`` answers instead of starting the server.
+
+    Parameters
+    ----------
+    argv : list of str, optional
+        Arguments without the program name; ``None`` reads ``sys.argv``.
     """
+    # Imported here: a library import of this module needs neither click
+    # nor uvicorn.
     import click
 
     @click.command(context_settings={"help_option_names": ["-h", "--help"]})
     @click.option("--host", envvar="BUCKET_HELPER_HOST", default="127.0.0.1", show_default=True)
     @click.option("--port", envvar="BUCKET_HELPER_PORT", default=8006, type=int, show_default=True)
     def serve(host: str, port: int) -> None:
-        """Serve the Bucket Helper HTTP API and its MCP endpoint (/mcp)."""
+        """Serve the Bucket Helper HTTP API and its MCP endpoint (/mcp).
+        \f
+        Parameters
+        ----------
+        host : str
+            Interface to bind, loopback by default.
+        port : int
+            TCP port, 8006 by default.
+        """
         import uvicorn
 
         print(f"Bucket Helper API + MCP -> http://{host}:{port}  (MCP at /mcp)")

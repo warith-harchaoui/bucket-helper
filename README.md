@@ -6,13 +6,13 @@
 
 `Bucket Helper` belongs to a collection of libraries called `AI Helpers` developed for building Artificial Intelligence, each published on PyPI behind its own green CI gate (pytest plus ruff, both blocking) and semantic-versioned releases.
 
-Utility functions for **AWS S3** and any **S3-compatible object storage**: MinIO, Backblaze B2 S3 API, DigitalOcean Spaces, Cloudflare R2, Wasabi, and friends. Built on [boto3](https://boto3.amazonaws.com/v1/documentation/api/latest/index.html). Same shape as [sftp-helper](https://github.com/warith-harchaoui/sftp-helper): a `credentials()` loader, the usual CRUD (`upload` / `download` / `delete` / `exists` / `list_prefix`), and a `remote_tempfile` context manager for stage-and-share flows.
+Utility functions for **AWS S3** and any **S3-compatible object storage**: MinIO, Backblaze B2 S3 API, DigitalOcean Spaces, Cloudflare R2, Wasabi and friends. Built on [boto3](https://boto3.amazonaws.com/v1/documentation/api/latest/index.html). Same shape as [sftp-helper](https://github.com/warith-harchaoui/sftp-helper): a `credentials()` loader, the usual CRUD (`upload` / `download` / `delete` / `exists` / `list_prefix`) plus a `remote_tempfile` context manager for stage-and-share flows.
 
 Drop a [⭐️](https://github.com/warith-harchaoui/bucket-helper) on GitHub if my help deserves it.
 
-Object storage keeps files as flat, addressable blobs — a bucket plus a key, such as `my-bucket/folder/file.txt` — instead of a nested folder tree on a hard drive. Nothing to create in advance, no limit on how many files pile up in one place, and every object reachable straight from a URL.
+Object storage keeps files as flat, addressable blobs (a bucket plus a key, such as `my-bucket/folder/file.txt`) instead of a nested folder tree on a hard drive. No folder needs creating in advance. A bucket takes as many files as it is given. Each object answers at its own URL.
 
-Amazon Web Services built the first popular version of this, S3 (Simple Storage Service), and its wire protocol became the de facto standard. MinIO, Backblaze B2, DigitalOcean Spaces, Cloudflare R2 and Wasabi all speak the same S3 API, so `bucket-helper` runs unchanged against any of them. Only the endpoint URL changes.
+Amazon Web Services built the first popular version of this, S3 (Simple Storage Service); its wire protocol became the de facto standard. MinIO, Backblaze B2, DigitalOcean Spaces, Cloudflare R2 and Wasabi all speak the same S3 API, so `bucket-helper` runs unchanged against any of them. Only the endpoint URL changes.
 
 [🌍 AI Helpers](https://deraison.ai/ai-helpers)
 
@@ -46,6 +46,16 @@ The package has shipped through fourteen semantic-versioned releases on PyPI, fr
 
 - **CRUD** against AWS S3 or any S3-compatible endpoint: `upload`, `download`,
   `delete`, `exists`, `list_prefix`.
+- **Batches and folders**: `upload_many` / `download_many` move a list of
+  files under one progress bar, with sftp-helper's names and argument order.
+  `upload` of a directory or `download` of a prefix ending in `/` moves a
+  whole tree ([details](#batches-folders-and-part-size)).
+- **Parts sized for each transfer**, from the object's size and the measured
+  throughput, one part at a time over the one shared connection.
+- **Resumable, retried, verified**: an interrupted download continues from the
+  bytes already on disk, an interrupted upload sends only the parts S3 lacks.
+  `retries=3` covers network errors, while `download(..., sha256=...)` checks
+  the result ([details](#resume-retries-and-sha-256)).
 - **Write once, never overwrite**: `upload(..., if_absent=True)` sends an S3
   conditional write (`If-None-Match: *`) and raises `FileExistsError` when the key
   already holds an object — for content-addressed storage and racing writers.
@@ -57,8 +67,8 @@ The package has shipped through fourteen semantic-versioned releases on PyPI, fr
 - **`remote_tempfile`** context manager for stage-and-share flows: upload,
   hand back the object, auto-delete on block exit, no manual cleanup.
 - **Four surfaces, one behavior**: Python library, a click CLI, a FastAPI
-  HTTP surface (`[api]` extra), and an MCP server (`[mcp]` extra). See the
-  [multi-surface section](#multi-surface-exposure).
+  HTTP surface (`[api]` extra) plus an MCP server (`[mcp]` extra), described
+  in the [multi-surface section](#multi-surface-exposure).
 - **Docker image** ships the HTTP server ready to run.
 
 ## How it works
@@ -141,7 +151,7 @@ Optional keys:
 |---|---|---|
 | `s3_region` | `"us-east-1"` | AWS region; mostly cosmetic for MinIO / R2 |
 | `s3_endpoint_url` | empty (= AWS S3) | Set this for S3-compatible backends: see table below |
-| `s3_prefix` | empty | Default key prefix added by `upload(...)` when no destination is given, and by `remote_tempfile` |
+| `s3_prefix` | empty | Default key prefix added by `upload(...)` when no destination is given, also by `remote_tempfile` |
 | `s3_use_path_style` | `"false"` | Force path-style addressing (`endpoint/bucket/key` instead of `bucket.endpoint/key`). Typical for MinIO with custom domains. |
 | `s3_verify_ssl` | `"true"` | Disable only for dev MinIO with self-signed certs |
 
@@ -166,10 +176,17 @@ Set `s3_endpoint_url` to:
 
 For the full catalog of recipes (uploads / downloads / listings, S3-compatible endpoints such as MinIO / R2 / B2 / Spaces / Wasabi, temporary remote keys with auto-cleanup, mirroring with sftp-helper), see [📋 EXAMPLES.md](https://github.com/warith-harchaoui/bucket-helper/blob/main/EXAMPLES.md).
 
-No S3 account? A local MinIO will do (default credentials `minioadmin`):
+No S3 account? A local MinIO will do (default credentials `minioadmin`). MinIO stopped publishing its community image in 2026, when it archived the project's source code. The commands below build the last community release (2025-10-15) from that source, in twenty to thirty minutes. That release receives no security fix any more, so keep it to local tests. On macOS, `brew install minio` then `minio server ./minio-data` gives the same release.
 
 ```bash
-docker run -d --name minio -p 9000:9000 minio/minio server /data
+docker build -t minio-local - <<'EOF'
+FROM golang:1.24 AS build
+RUN CGO_ENABLED=0 go install github.com/minio/minio@RELEASE.2025-10-15T17-29-55Z
+FROM debian:stable-slim
+COPY --from=build /go/bin/minio /usr/local/bin/minio
+ENTRYPOINT ["minio"]
+EOF
+docker run -d --name minio -p 9000:9000 minio-local server /data
 ```
 
 ```python
@@ -210,7 +227,7 @@ if truncated:
 bh.delete(uri, cred)
 ```
 
-## Listing is capped, and says so
+## Listing is capped and says so
 
 `list_prefix` returns **at most `max_keys` keys** (1000 by default). That is a
 deliberate bound, not a bug — S3 pages its responses and an unbounded listing of
@@ -232,6 +249,48 @@ extra cost is a single key. `bucket-helper list` prints a warning to **stderr**
 when a listing is truncated (keys stay on stdout, so pipelines are unaffected),
 and `POST /list` returns `truncated` alongside `keys` and `count`.
 
+## Batches, folders and part size
+
+`upload_many` and `download_many` take a list of pairs. Their names and their argument order are those of sftp-helper, so a batch written for one store runs on the other:
+
+```python
+bh.upload_many([("a.txt", "inbox/a.txt"), ("b.png", "inbox/b.png")], cred)
+bh.download_many([("inbox/a.txt", "back/a.txt")], cred, overwrite=False)
+```
+
+One progress bar covers the whole batch. With `overwrite=False`, a file already in place with the same size is skipped, which turns a repeated call into an incremental copy. A directory given to `upload` goes up recursively under the prefix named by `s3_address`, without its hidden entries. An address ending in `/` given to `download` brings the objects under that prefix back into a local directory. Neither call deletes anything on the other side.
+
+A large object travels in parts, one request each (S3 calls this a multipart upload). bucket-helper sizes the parts of each one:
+
+| What sets the part size | Rule |
+|---|---|
+| Object size | at least size / 10,000, the part limit of AWS S3 and MinIO |
+| Measured throughput | about 10 s of transfer per part, 256 MiB at most |
+| No measurement yet | boto3's 8 MiB |
+| Bounds | 5 MiB to 5 GiB |
+
+Every request pays the pacing gap of 0.3 to 1.5 s. A part of 10 s keeps that wait under a tenth of the transfer. The parts travel one after the other over the one client that `get_client_s3` keeps per credential set, so a transfer never opens a second connection to the server. A file up to one part, or up to 8 MiB, goes in a single `PutObject`. An empty file becomes an empty object, as AWS allows ("from zero to 50 TB").
+
+## Resume, retries and SHA-256
+
+`upload` and `download` follow the pattern of `os_helper.download_file`, with the same flags as sftp-helper:
+
+```python
+bh.download("big/model.bin", "model.bin", cred, retries=3, sha256="9f86d08...")
+bh.upload("model.bin", cred, "big/model.bin", resume=True)
+```
+
+| Flag | Default | Effect |
+|---|---|---|
+| `retries` | `3` | Extra attempts after a network error, with full-jitter backoff. A refusal, a missing key or a full disk raises at once. |
+| `resume` | `True` | A download continues its `<file>.part`; an upload reuses the parts S3 already holds for that key. `False` starts from zero. |
+| `sha256` | none | Expected SHA-256 of the downloaded file. A mismatch raises `ValueError` and discards the `.part`. |
+| `overwrite` | `True` | `False` skips a file already in place with the right size. |
+
+A download writes into `<file>.part`. After a cut, the next attempt asks for the missing bytes only (`Range: bytes=N-`), in the same call or in a call days later. The object's ETag, kept in `<file>.part.etag`, travels as `If-Match`: when the object changed in between, S3 refuses the range and the download restarts from zero instead of joining two versions. The finished file is checked for size, then for SHA-256 when one is given, then renamed in one step, so `local_path` never holds half a file.
+
+An upload larger than one part goes as a multipart upload. When a call stops halfway, the next call for the same key finds the unfinished upload (`ListMultipartUploads`, `ListParts`). Each stored part whose ETag equals the MD5 of the same slice of the local file is kept; the others are sent again. The object appears only when the last step (`CompleteMultipartUpload`) succeeds.
+
 ## MinIO example
 
 ```python
@@ -251,9 +310,9 @@ bh.upload("file.bin", cred, "file.bin")
 
 ## Stage-and-share with `remote_tempfile`
 
-Drop a generated file at a unique random key, hand the public URL to a
-downstream worker / webhook, and the object is deleted on block exit
-(even if the body raises):
+Drop a generated file at a unique random key, then hand the public URL
+to a downstream worker or webhook. The object is deleted on block
+exit, even if the body raises:
 
 ```python
 import bucket_helper as bh
@@ -294,7 +353,7 @@ secrets, the other hands back a live boto3 client. Neither belongs behind an
 HTTP endpoint.
 
 The exhaustive catalogue of what triggers the toolkit (natural-language
-phrasings, commands, functions, address cues, and explicit SKIP rules) lives in
+phrasings, commands, functions, address cues plus explicit SKIP rules) lives in
 [TRIGGERS.md](https://github.com/warith-harchaoui/bucket-helper/blob/main/TRIGGERS.md).
 
 ### Use it as an agent skill
@@ -320,6 +379,27 @@ bucket-helper tempfile    --config settings.yaml --ext json --prefix runs
 bucket-helper strip-path  --config settings.yaml --address s3://my-bucket/path/to/obj
 ```
 
+### JSON output for scripts and agents
+
+Each command prints its plain line by default. `--json` prints one envelope instead, the contract the suite's command lines share (`os_helper.envelope`):
+
+```bash
+bucket-helper exists --config settings.yaml --key folder/uploaded.txt --json
+# prints, indented: {"ok": true, "data": true, "error": null}
+```
+
+| Command | `data` under `--json` |
+|---|---|
+| `upload` | the `s3://bucket/key` URI (the prefix for a folder) |
+| `download` | the local path written |
+| `exists` | `true` or `false` |
+| `list` | `{"keys": [...], "truncated": false}` |
+| `delete`, `make-bucket` | the key, the bucket name |
+| `strip-path` | the key |
+| `tempfile` | `{"s3_address": ..., "public_url": ...}`, JSON even without `--json` |
+
+`ok` says the command ran, not that the answer is yes. A failure under `--json` prints `{"ok": false, "data": null, "error": {"type": ..., "message": ...}}`. In both modes, a failure from outside the code (a file, the network, a refusal of the store) prints one `Error: ...` line on stderr instead of a traceback. `exists` answers like `grep`, with exit 0 for an object that is there, 1 for one that is not, 2 when the check itself failed.
+
 ## HTTP server
 
 ```bash
@@ -333,9 +413,10 @@ Per-request credentials can also be sent as multipart form fields
 
 Routes: `GET /health`, then one `POST` per verb (`/upload`, `/download`,
 `/delete`, `/exists`, `/list`, `/make-bucket`, `/tempfile`, `/strip-path`),
-all taking form fields. Each answers JSON except `/download`, which streams the
-file back. A malformed `s3://` address or a missing credential returns 400; a
-failure on the S3 side returns 502.
+whose parameters travel as form fields. Each answers JSON except `/download`,
+which streams the file back. A malformed `s3://` address, a missing credential
+or a `/download` key ending in `/` returns 400. A `/download` of a key that
+holds no object returns 404. Any other failure on the S3 side returns 502.
 
 ## Docker
 

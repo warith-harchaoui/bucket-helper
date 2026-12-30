@@ -26,7 +26,11 @@ def test_quickstart_runs_against_s3(
     text = (_ROOT / name).read_text(encoding="utf-8")
     start = text.index(_SECTIONS[name])
     section = text[start : text.index("\n## ", start + 1)]
-    assert "docker run" in section and "minio/minio" in section
+    # minio/minio left Docker Hub in 2026: the block builds the last community
+    # release from its archived source, then runs that image.
+    assert "docker run" in section and "minio-local" in section
+    assert "go install github.com/minio/minio@RELEASE.2025-10-15T17-29-55Z" in section
+    assert "minio/minio server" not in section
     code = "\n".join(re.findall(r"```python\n(.*?)```", section, flags=re.S))
     endpoint = '    "s3_endpoint_url": "http://localhost:9000",\n'
     assert code.count(endpoint) == 1

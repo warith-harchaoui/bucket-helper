@@ -18,10 +18,10 @@ for key in bh.list_prefix("reports/2026/", cred):
 keys, truncated = bh.list_prefix_page("reports/", cred, max_keys=100)  # knows when it was cut
 ```
 
-`credentials()` returns the resolved config dict and `with get_client_s3(cred) as s3:` the
-underlying boto3 client — reach for the client only when you need an S3
-operation this package does not wrap, and keep the credential resolution path
-intact rather than building a client by hand.
+`credentials()` returns the resolved config dict, while `with get_client_s3(cred) as s3:`
+hands over the underlying boto3 client. Reach for the client only for an S3 operation this
+package does not wrap, keeping the credential resolution path intact rather than building
+a client by hand.
 
 Logging and file management route through `os_helper` — the suite convention.
 
@@ -43,11 +43,10 @@ BUCKET_HELPER_CONFIG=$PWD/settings.yaml uvicorn bucket_helper.api:app --host 127
 | POST | `/upload`, `/download`, `/exists`, `/list` |
 | POST | `/delete`, `/make-bucket`, `/tempfile`, `/strip-path` |
 
-The server starts from the config named by `BUCKET_HELPER_CONFIG`, and each
-request may override any credential field (`s3_access_key`, `s3_secret_key`,
-`s3_bucket`, `s3_https`, ...) as a form field. Anyone who reaches the port can
-therefore act on the server's default bucket with the server's keys. Bind it
-to `127.0.0.1` and keep it there.
+The server starts from the config named by `BUCKET_HELPER_CONFIG`. A request overrides a
+credential (`s3_access_key`, `s3_secret_key`, `s3_bucket`, `s3_https`,...) by sending it as
+a form field. Anyone who reaches the port can therefore act on the server's default bucket
+with the server's keys. Bind it to `127.0.0.1` and keep it there.
 
 ## 4. MCP — `fastapi-mcp` over the *same* app (`[mcp]`)
 
@@ -66,9 +65,10 @@ Register it with Claude Code:
 claude mcp add bucket-helper --transport http http://127.0.0.1:8006/mcp
 ```
 
-**An agent holding these tools can write to, and delete from, the user's
-storage.** The `delete` and `make-bucket` tools deserve an explicit
-confirmation every time; so does an `upload` to a key that already exists.
+**An agent holding these tools writes to the user's storage and deletes
+from it.** The `delete` and `make-bucket` tools deserve an explicit
+confirmation on each call; so does an `upload` to a key that already
+exists.
 
 ## Where this sits in the suite
 

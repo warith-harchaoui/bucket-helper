@@ -101,6 +101,31 @@ bh.delete("s3://my-bucket/invoices/2026/06.pdf", cred)
 You can mix-and-match `"s3://bucket/key"` URIs and plain `"key"`
 addresses; bare keys resolve under `cred["s3_bucket"]`.
 
+Folders and batches, with the same names and argument order as sftp-helper:
+
+```python
+# A whole directory under a prefix (hidden entries skipped), then back
+bh.upload("site/", cred, "www/site")
+bh.download("www/site/", "site-copy", cred)  # trailing "/" = every object under the prefix
+
+# Scattered files, one progress bar; overwrite=False skips what is already there
+bh.upload_many([("a.txt", "inbox/a.txt"), ("b.png", "media/b.png")], cred, overwrite=False)
+bh.download_many([("inbox/a.txt", "back/a.txt"), ("media/b.png", "back/b.png")], cred)
+```
+
+A folder transfer adds or replaces files and leaves the others in place.
+Part sizes follow each object's size and the measured throughput (README,
+"Batches, folders and part size").
+
+An interrupted transfer resumes when the same call runs again. Within
+one call, `retries` covers network errors, while `sha256` checks a
+download:
+
+```python
+bh.download("big/model.bin", "model.bin", cred, retries=5, sha256="9f86d08...")
+bh.upload("model.bin", cred, "big/model.bin")  # sends only the parts S3 lacks
+```
+
 ## Existence + listing
 
 ```python
@@ -241,13 +266,13 @@ Options:
 
 Commands:
   delete       Delete an S3 object (idempotent).
-  download     Download an S3 object to a local path.
-  exists       Return exit code 0 if the object exists, 1 otherwise.
+  download     Download an object, or every object under a prefix.
+  exists       Exit 0 if the object exists, 1 if not, 2 on failure.
   list         List keys under a prefix in the default bucket.
   make-bucket  Create a bucket (no-op if it already exists).
   strip-path   Extract the key part of an 's3://bucket/key' address.
   tempfile     Emit a unique random key + public URL (JSON).
-  upload       Upload a local file to S3.
+  upload       Upload a file, or a directory minus its hidden entries.
 ```
 
 Every verb takes `--config`, pointing at a `settings.yaml` (or a folder
@@ -273,14 +298,32 @@ $ bucket-helper strip-path --address s3://my-bucket/path/to/obj
 path/to/obj
 ```
 
-Two behaviours worth knowing before you put these in a script:
+Before you put these in a script:
 
 - `exists` prints `true` / `false` **and** exits 1 when the object is
-  absent, so `if bucket-helper exists …; then` works directly.
-- `list` caps at `--max-keys` (1000 by default) and, when it hits the
-  cap, prints a warning to **stderr** while the keys stay on stdout —
-  a pipe is unaffected, and an `xargs` over the output no longer
-  silently misses objects.
+  absent, so `if bucket-helper exists …; then` works directly. A check
+  that could not run exits 2.
+- `list` caps at `--max-keys` (1000 by default). When it hits the cap, it
+  prints a warning to **stderr** while the keys stay on stdout: a pipe is
+  unaffected, so an `xargs` over the output no longer misses objects
+  without a word.
+- `--json` on any verb prints `{"ok", "data", "error"}` instead of the
+  plain line, for a program that reads the answer:
+
+```console
+$ bucket-helper list --prefix folder/ --max-keys 2 --json
+{
+  "ok": true,
+  "data": {
+    "keys": [
+      "folder/a.txt",
+      "folder/b.txt"
+    ],
+    "truncated": true
+  },
+  "error": null
+}
+```
 
 ## Troubleshooting
 
@@ -288,6 +331,6 @@ Two behaviours worth knowing before you put these in a script:
 |---|---|---|
 | `Missing required keys for 'S3' configuration in files, .env files, or environment variables.` (a `RuntimeError` from the library, an `Error:` line from the CLI) | no source resolved all four required keys — the message does not say which one is missing | point `--config` at the file, or export `s3_access_key`, `s3_secret_key`, `s3_bucket` and `s3_https` |
 | Requests to a MinIO behind a custom domain fail to authenticate | the default addressing is virtual-hosted (`bucket.endpoint/key`); that deployment wants `endpoint/bucket/key` | set `s3_use_path_style: "true"` |
-| TLS verification fails against a development MinIO | self-signed certificate | set `s3_verify_ssl: "false"` — for a host you control, and nowhere else |
+| TLS verification fails against a development MinIO | self-signed certificate | set `s3_verify_ssl: "false"` — for a host you control, nowhere else |
 | `ModuleNotFoundError: No module named 'bucket_helper.cli_argparse'` | a `bucket-helper` console script left behind by a pre-`v1.3.0` install, pointing at a module that no longer exists | reinstall: `pip install --force-reinstall bucket-helper` |
 | A listing returns exactly `--max-keys` keys and you cannot tell if that was all | `list_prefix` does not report its own cap | use `list_prefix_page`, or read the stderr warning `bucket-helper list` prints |

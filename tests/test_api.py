@@ -154,7 +154,7 @@ def test_download_endpoint_cleans_up_temp_dir_on_failure(client):
         before = set(glob.glob(os.path.join(tempfile.gettempdir(), "bucket-helper-*")))
         r = client.post("/download", data={"key": "does/not/exist.txt", **_FAKE_CRED})
         after = set(glob.glob(os.path.join(tempfile.gettempdir(), "bucket-helper-*")))
-    assert r.status_code == 502
+    assert r.status_code == 404  # the key holds no object: the request's target is missing
     assert after == before, f"download_endpoint leaked a temp dir: {after - before}"
 
 
@@ -237,3 +237,11 @@ def test_list_with_empty_or_absent_prefix_lists_the_whole_bucket(client, monkeyp
             r = client.post("/list", data=data)
             assert r.status_code == 200, r.text
             assert sorted(r.json()["keys"]) == ["a/1", "b/2", "top"]
+
+
+def test_download_refuses_a_prefix(client):
+    """One object per request: a trailing "/" would walk a whole prefix into
+    the server's temp directory."""
+    response = client.post("/download", data={"key": "logs/", **_FAKE_CRED})
+    assert response.status_code == 400
+    assert "prefix" in response.json()["detail"]

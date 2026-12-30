@@ -19,8 +19,8 @@ a JSON / YAML config file, a `.env`, then environment variables.
 Start from the repo's `settings.yaml.example`. Point any command at a
 different config with `--config PATH`.
 
-**Never echo a secret.** If a command needs a key, it reads it; it does not
-print it, and neither should you.
+**Never echo a secret.** A command that needs a key reads it without
+printing it; do the same.
 
 ## Transfer
 
@@ -39,6 +39,12 @@ picks a random name under `s3_prefix`, keeping the file's extension. An upload
 to an existing key **overwrites it**; run `exists` first when that is a
 possibility. For a public `https://` URL, use `tempfile`, the one command that
 builds one from `s3_https`.
+
+`--input` also takes a directory: the files under it go up below the prefix
+`--key` (required then), hidden entries left out. A `--key` ending in `/` on
+`download` fetches the objects under that prefix into the directory
+`--output`, keeping the key structure. Neither direction deletes anything on
+the other side.
 
 ## Inspection
 
@@ -68,26 +74,39 @@ bucket-helper strip-path --address s3://bucket/some/key.ext [--config PATH]   # 
 ```
 
 `tempfile` mints a collision-free key for pipeline intermediates and prints
-it as JSON, `{"s3_address": ..., "public_url": ...}`, the URL built from
-`s3_https`. It uploads nothing. `strip-path` prints the key part of an
-`s3://` URL, slashes inside the key included — use it instead of string
-surgery.
+it inside the JSON envelope, `data` being
+`{"s3_address": ..., "public_url":
+...}`, the URL built from `s3_https`. It
+sends no bytes. `strip-path` prints the key part of an `s3://` URL, slashes
+inside the key included. Prefer it to string surgery.
 
 ## Output contract
 
-- `upload` prints the `s3://bucket/key` URI of the object.
-- `download` prints the local path written.
-- `exists` prints `true` and exits `0`, or prints `false` and exits `1`, so it
-  works in a shell `if`. A genuine failure (bad credentials, unreachable
-  endpoint) prints one `Error: ...` line and exits `1` too: read the output,
-  not only the exit code.
+Each command prints a plain line by default. `--json` prints one envelope
+instead, `{"ok": true, "data": ..., "error": null}`, the contract the
+suite's command lines share. Reach for `--json` whenever a program reads
+the answer.
+
+- `upload` prints the `s3://bucket/key` URI of the object (`data`: that URI).
+- `download` prints the local path written (`data`: that path).
+- `exists` prints `true` with exit `0`, or `false` with exit `1`, so it works in
+  a shell `if`. A check that could not run (bad credentials, unreachable
+  endpoint) writes one `Error: ...` line on stderr, then exits `2`. Under
+  `--json`, `data` holds `true` or `false`.
 - `list` prints one key per line, capped at `--max-keys` (1000 by default),
-  with a warning on stderr when more keys exist.
-- `delete` and `make-bucket` print nothing; both are no-ops when the object is
-  already gone or the bucket already exists.
-- `tempfile` prints a JSON object; `strip-path` prints the key.
-- Failures are logged through `os_helper` and exit non-zero; a partial
-  download is removed rather than left behind.
+  with a warning on stderr when more keys exist. Under `--json`, `data` is
+  `{"keys": [...], "truncated": ...}`.
+- `delete` and `make-bucket` print nothing. Both are no-ops when the object is
+  already gone or the bucket exists. Under `--json`, `data` holds the key or the
+  bucket name.
+- `tempfile` prints the envelope even without `--json`, its `data` being
+  `{"s3_address": ..., "public_url": ...}`. `strip-path` prints the key.
+- Any other failure (a missing file, the network, a refusal of the store such
+  as `AccessDenied`) is one `Error: <Type>: <message>` line on stderr and exit
+  `1`, never a traceback. Under `--json`, stdout also holds
+  `{"ok": false, "data": null, "error": {"type": ..., "message": ...}}`.
+- A download lands in `<file>.part` first, then is renamed in one step, so the
+  output path never holds half a file. A later call resumes the `.part`.
 
 ## When a call fails
 

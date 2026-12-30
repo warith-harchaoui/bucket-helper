@@ -5,7 +5,8 @@ Utility functions for AWS S3 and any S3-compatible object storage
 (MinIO, Backblaze B2 S3 API, DigitalOcean Spaces, Cloudflare R2,
 Wasabi, …) via :mod:`boto3`. Same shape as ``sftp-helper``:
 ``credentials()`` loader + ``upload`` / ``download`` / ``delete`` /
-``exists`` / ``list_prefix`` / ``make_bucket`` + a ``remote_tempfile``
+``exists`` / ``list_prefix`` / ``make_bucket``, ``upload_many`` /
+``download_many`` for batches and folders, plus a ``remote_tempfile``
 context manager for stage-and-share flows.
 
 Also exposes multi-surface entry points:
@@ -38,6 +39,8 @@ __all__ = [
     "get_client_s3",
     "upload",
     "download",
+    "upload_many",
+    "download_many",
     "delete",
     "exists",
     "list_prefix",
@@ -62,3 +65,4 @@ from .main import (
     strip_s3_path,
     upload,
 )
+from .transfers import download_many, upload_many

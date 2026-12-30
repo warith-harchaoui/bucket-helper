@@ -149,10 +149,21 @@ def credentials(config_path: str | None = None) -> dict:
     environment; an ``S3_ENDPOINT_URL`` exported beside it is ignored, with
     one warning that names the variable.
 
+    Parameters
+    ----------
+    config_path : str, optional
+        A YAML / JSON file or a folder holding one. ``None`` reads ``.env``
+        and the environment only.
+
     Returns
     -------
     dict
-        Credentials dict.
+        Credentials dict, keys in lower case.
+
+    Raises
+    ------
+    RuntimeError
+        When no source holds every required key (raised by ``os_helper.get_config``).
     """
     # Optional keys come only from the source that supplied the required ones.
     # A file written for AWS next to an ``S3_ENDPOINT_URL`` left in the shell
@@ -199,7 +210,24 @@ def credentials(config_path: str | None = None) -> dict:
 
 
 def _truthy(value: object) -> bool:
-    """Lenient bool parser for string-valued config flags."""
+    """Lenient bool parser for string-valued config flags.
+
+    Parameters
+    ----------
+    value : object
+        A bool, ``None`` or a string such as ``"true"``, ``"0"``, ``"Yes"``.
+
+    Returns
+    -------
+    bool
+        ``True`` for ``True`` or ``"1"``, ``"true"``, ``"yes"``, ``"on"`` in
+        any case; ``False`` otherwise.
+
+    Examples
+    --------
+    >>> _truthy(" Yes "), _truthy("0"), _truthy(None)
+    (True, False, False)
+    """
     if isinstance(value, bool):
         return value
     if value is None:
@@ -236,7 +264,22 @@ def _truthy(value: object) -> bool:
 
 
 def _env_range(name: str, default: tuple[float, float]) -> tuple[float, float]:
-    """Read a ``"min,max"`` seconds range from the environment."""
+    """Read a ``"min,max"`` seconds range from the environment.
+
+    Parameters
+    ----------
+    name : str
+        Environment variable, such as ``BUCKET_HELPER_PACE``.
+    default : tuple of (float, float)
+        Range used when the variable is unset or malformed.
+
+    Returns
+    -------
+    tuple of (float, float)
+        ``(low, high)``, both non-negative, ``low <= high`` whatever order
+        the variable gave.
+    """
+    # Unset or blank: the default, silently.
     raw = os.environ.get(name, "").strip()
     if not raw:
         return default
@@ -245,6 +288,7 @@ def _env_range(name: str, default: tuple[float, float]) -> tuple[float, float]:
     except ValueError:
         logger.warning(f"{name}={raw!r} is not 'min,max' seconds; using {default}")
         return default
+    # Accept "1.5,0.3" as well as "0.3,1.5" and clamp negatives to zero.
     return (max(0.0, min(low, high)), max(0.0, low, high))
 
 
@@ -258,8 +302,16 @@ _rng = secrets.SystemRandom()
 
 
 def _wait_turn(host: str) -> None:
-    """Sleep until a random gap has passed since the last request to ``host``."""
+    """Sleep until a random gap has passed since the last request to ``host``.
+
+    Parameters
+    ----------
+    host : str
+        ``netloc`` of the request's URL; each host has its own clock.
+    """
     low, high = _PACE
+    # The lock serialises threads: two of them never both see an old
+    # timestamp and fire together.
     with _pace_lock:
         last = _last_request.get(host)
         if last is not None and high > 0:
@@ -270,12 +322,33 @@ def _wait_turn(host: str) -> None:
 
 
 def _pace_hook(request, **_kwargs) -> None:
-    """botocore ``before-send`` handler: pace every HTTP request per host."""
+    """botocore ``before-send`` handler: pace every HTTP request per host.
+
+    Parameters
+    ----------
+    request : botocore.awsrequest.AWSPreparedRequest
+        The request about to leave; only its URL is read.
+    **_kwargs
+        Event arguments botocore passes along, unused.
+    """
     _wait_turn(urlparse(request.url).netloc)
 
 
 def _client_key(cred: dict) -> tuple:
-    """Everything that changes how a client talks to the store (never the secret itself)."""
+    """Everything that changes how a client talks to the store (never the secret itself).
+
+    Parameters
+    ----------
+    cred : dict
+        Credentials dict.
+
+    Returns
+    -------
+    tuple
+        Hashable cache key; the secret appears only as its SHA-256, so the
+        key is safe to keep in memory dumps and logs.
+    """
+    # Hash the secret: a rotated secret still gets a fresh client.
     secret_digest = hashlib.sha256(str(cred["s3_secret_key"]).encode("utf-8")).hexdigest()
     return (
         str(cred["s3_access_key"]),
@@ -303,16 +376,31 @@ atexit.register(_close_clients)
 
 
 def _build_client(cred: dict) -> boto3.client:
-    """Build one boto3 S3 client honoring ``cred``, with the pacing hook attached."""
+    """Build one boto3 S3 client honoring ``cred``, with the pacing hook attached.
+
+    Parameters
+    ----------
+    cred : dict
+        Credentials dict from :func:`credentials`.
+
+    Returns
+    -------
+    boto3.client
+        A new S3 client; :func:`get_client_s3` caches it.
+    """
+    # No endpoint means AWS S3; an endpoint means MinIO, R2, B2...
     endpoint_url = cred.get("s3_endpoint_url")
     if osh.emptystring(endpoint_url):
         endpoint_url = None
 
     region = cred.get("s3_region") or "us-east-1"
 
+    # Path style (``host/bucket/key``) for MinIO behind a custom domain;
+    # "auto" lets botocore choose virtual-hosted style elsewhere.
     use_path_style = _truthy(cred.get("s3_use_path_style"))
     addressing_style = "path" if use_path_style else "auto"
 
+    # TLS verification stays on unless the key is present and false.
     verify_ssl = True
     if "s3_verify_ssl" in cred and not _truthy(cred.get("s3_verify_ssl")):
         verify_ssl = False
@@ -322,6 +410,7 @@ def _build_client(cred: dict) -> boto3.client:
         logger.warning(f"s3_retry_mode={retry_mode!r} unknown; using 'standard'")
         retry_mode = "standard"
 
+    # SigV4 everywhere; botocore retries each request itself, up to 5 attempts.
     config = boto3.session.Config(
         signature_version="s3v4",
         s3={"addressing_style": addressing_style},
@@ -337,6 +426,7 @@ def _build_client(cred: dict) -> boto3.client:
         verify=verify_ssl,
         config=config,
     )
+    # Every HTTP request of this client, pages and parts included, waits its turn.
     client.meta.events.register("before-send.s3", _pace_hook)
     return client
 
@@ -350,7 +440,12 @@ def get_client_s3(cred: dict) -> Iterator[boto3.client]:
     S3-compatible endpoint when ``cred["s3_endpoint_url"]`` is set. It is
     cached per credential set for the life of the process (boto3 clients are
     thread-safe), so its connection pool and retry quota carry over from one
-    call to the next, and every request it sends is paced (see above).
+    call to the next. Every request it sends is paced (see above).
+
+    Parameters
+    ----------
+    cred : dict
+        Credentials dict from :func:`credentials`.
 
     Yields
     ------
@@ -358,6 +453,7 @@ def get_client_s3(cred: dict) -> Iterator[boto3.client]:
         Ready-to-use S3 client. Do not close it: it is shared.
     """
     key = _client_key(cred)
+    # Build under the lock so two threads never create two clients.
     with _clients_lock:
         client = _clients.get(key)
         if client is None:
@@ -376,6 +472,30 @@ def _split_s3_address(s3_address: str, default_bucket: str) -> tuple[str, str]:
     Accepted forms:
     - ``"s3://bucket/path/to/object"`` → ``("bucket", "path/to/object")``
     - ``"path/to/object"`` (no scheme) → ``(default_bucket, "path/to/object")``
+
+    Parameters
+    ----------
+    s3_address : str
+        ``s3://bucket/key`` or a bare key.
+    default_bucket : str
+        Bucket of a bare key.
+
+    Returns
+    -------
+    tuple of (str, str)
+        ``(bucket, key)``, the key without a leading ``/``.
+
+    Raises
+    ------
+    ValueError
+        For an ``s3://`` URI with no bucket or no key.
+
+    Examples
+    --------
+    >>> _split_s3_address("s3://media/a/b.mp4", "x")
+    ('media', 'a/b.mp4')
+    >>> _split_s3_address("/a/b.mp4", "x")
+    ('x', 'a/b.mp4')
     """
     if s3_address.startswith("s3://"):
         parsed = urlparse(s3_address)
@@ -388,14 +508,49 @@ def _split_s3_address(s3_address: str, default_bucket: str) -> tuple[str, str]:
 
 
 def _build_public_url(cred: dict, key: str) -> str:
-    """Compose ``cred["s3_https"] + "/" + key`` cleanly."""
+    """Compose ``cred["s3_https"] + "/" + key`` cleanly.
+
+    Parameters
+    ----------
+    cred : dict
+        Credentials dict; ``s3_https`` is the public base URL.
+    key : str
+        Object key.
+
+    Returns
+    -------
+    str
+        The public URL, with exactly one ``/`` between base and key.
+
+    Examples
+    --------
+    >>> _build_public_url({"s3_https": "https://cdn.example.com/"}, "/a/b.png")
+    'https://cdn.example.com/a/b.png'
+    """
     base = cred["s3_https"].rstrip("/")
     return f"{base}/{key.lstrip('/')}"
 
 
 def strip_s3_path(s3_address: str, cred: dict) -> str:
-    """Return the key part of ``s3_address`` (compat with sftp-helper's
-    ``strip_sftp_path``)."""
+    """Return the key part of ``s3_address`` (compat with sftp-helper's ``strip_sftp_path``).
+
+    Parameters
+    ----------
+    s3_address : str
+        ``s3://bucket/key`` or a bare key.
+    cred : dict
+        Credentials dict; its ``s3_bucket`` is the default bucket.
+
+    Returns
+    -------
+    str
+        The key alone.
+
+    Examples
+    --------
+    >>> strip_s3_path("s3://media/a/b.mp4", {"s3_bucket": "x"})
+    'a/b.mp4'
+    """
     _, key = _split_s3_address(s3_address, cred["s3_bucket"])
     return key
 
@@ -406,13 +561,32 @@ def strip_s3_path(s3_address: str, cred: dict) -> str:
 
 
 def exists(s3_address: str, cred: dict) -> bool:
-    """Return True if the object at ``s3_address`` exists, False otherwise."""
+    """Return True if the object at ``s3_address`` exists, False otherwise.
+
+    Parameters
+    ----------
+    s3_address : str
+        ``s3://bucket/key`` or a key in the default bucket.
+    cred : dict
+        Credentials dict from :func:`credentials`.
+
+    Returns
+    -------
+    bool
+        ``True`` when a ``HeadObject`` succeeds, ``False`` on a 404.
+
+    Raises
+    ------
+    botocore.exceptions.ClientError
+        On any other refusal (403, bad credentials): "unknown" is not "absent".
+    """
     bucket, key = _split_s3_address(s3_address, cred["s3_bucket"])
     with get_client_s3(cred) as s3:
         try:
             s3.head_object(Bucket=bucket, Key=key)
             return True
         except botocore.exceptions.ClientError as err:
+            # Only a "not found" code proves absence; anything else is raised.
             code = err.response.get("Error", {}).get("Code", "")
             if code in {"404", "NoSuchKey", "NotFound"}:
                 return False
@@ -457,133 +631,26 @@ def scaleway_endpoint(region: str = "fr-par") -> str:
     return f"https://s3.{region}.scw.cloud"
 
 
-def upload(
-    local_path: str,
-    cred: dict,
-    s3_address: str = "",
-    content_type: str | None = None,
-    *,
-    if_absent: bool = False,
-) -> str:
+def delete(s3_address: str, cred: dict) -> bool:
     """
-    Upload a local file to S3.
+    Delete an S3 object; S3's delete is idempotent, so a missing key succeeds too.
 
     Parameters
     ----------
-    local_path : str
-        Path to the local file.
+    s3_address : str
+        ``s3://bucket/key`` or a key in the default bucket.
     cred : dict
         Credentials dict from :func:`credentials`.
-    s3_address : str, optional
-        Destination — either ``"s3://bucket/key"`` or a key under the
-        default bucket. If empty, a random unique hex name is generated
-        (not derived from the file's content) under ``cred["s3_prefix"]``
-        (if set) of the default bucket.
-    content_type : str, optional
-        Override the MIME ``Content-Type`` header. If None, boto3 lets the
-        server default (typically ``application/octet-stream``).
-    if_absent : bool, optional
-        Write only if no object holds that key yet; never overwrite. For
-        content-addressed storage, where a key names exactly one content, and
-        for two writers racing to the same key. The request carries
-        ``If-None-Match: *`` (S3 conditional writes), so the server itself
-        refuses the second write; the key is also checked first, so a provider
-        that ignores the header still does not overwrite an object that was
-        already there (the race window then remains, and is the provider's).
 
     Returns
     -------
-    str
-        The full ``s3://bucket/key`` URI of the uploaded object.
+    bool
+        ``True``: the object is gone after the call, including when it never existed.
 
     Raises
     ------
-    botocore.exceptions.ClientError
-        If the upload fails (permissions, bucket missing, network).
-    AssertionError
-        If ``local_path`` does not exist or is empty.
-    FileExistsError
-        With ``if_absent=True``, when the key already holds an object.
-    """
-    osh.checkfile(local_path, msg=f"Local file not found / empty: {local_path}", check_empty=True)
-
-    if osh.emptystring(s3_address):
-        _, _, ext = osh.folder_name_ext(local_path)
-        prefix = cred.get("s3_prefix")
-        prefix = "" if osh.emptystring(prefix) else prefix.strip("/") + "/"
-        name = secrets.token_hex(16)
-        if not osh.emptystring(ext):
-            name = f"{name}.{ext.lstrip('.')}"
-        s3_address = f"{prefix}{name}"
-
-    bucket, key = _split_s3_address(s3_address, cred["s3_bucket"])
-
-    extra_args: dict = {}
-    if content_type is not None:
-        extra_args["ContentType"] = content_type
-
-    # Stream with the shared suite progress bar (byte-scaled, auto-quiet on a
-    # non-TTY). boto3 invokes the Callback with the byte delta per part, which is
-    # exactly what ``tqdm.update`` expects — so ``bar.update`` wires in directly.
-    if if_absent:
-        uri = f"s3://{bucket}/{key}"
-        if exists(uri, cred):
-            raise FileExistsError(f"{uri} already exists; if_absent=True never overwrites")
-        with get_client_s3(cred) as s3, open(local_path, "rb") as body:
-            try:
-                s3.put_object(Bucket=bucket, Key=key, Body=body, IfNoneMatch="*", **extra_args)
-            except botocore.exceptions.ClientError as exc:
-                code = exc.response.get("Error", {}).get("Code", "")
-                status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
-                if code in ("PreconditionFailed", "ConditionalRequestConflict") or status in (
-                    409,
-                    412,
-                ):
-                    raise FileExistsError(f"{uri} was written by someone else first") from exc
-                raise
-        logger.info("S3 upload OK (if absent): %s → %s", local_path, uri)
-        return uri
-
-    size = osh.size_file(local_path)
-    with get_client_s3(cred) as s3, osh.progress_bar(total=size, desc=key) as bar:
-        s3.upload_file(local_path, bucket, key, ExtraArgs=extra_args or None, Callback=bar.update)
-
-    uri = f"s3://{bucket}/{key}"
-    logger.info("S3 upload OK: %s → %s", local_path, uri)
-    return uri
-
-
-def download(s3_address: str, local_path: str, cred: dict) -> str:
-    """
-    Download an S3 object to a local path. Returns ``local_path`` on success.
-    """
-    bucket, key = _split_s3_address(s3_address, cred["s3_bucket"])
-
-    parent = os.path.dirname(local_path)
-    if parent:
-        osh.make_directory(parent)
-
-    with get_client_s3(cred) as s3:
-        # Cheap metadata call for the bar's total; fall back to an open-ended bar
-        # if HEAD is denied. boto3's Callback delta feeds ``tqdm.update`` directly.
-        try:
-            size = s3.head_object(Bucket=bucket, Key=key).get("ContentLength")
-        except botocore.exceptions.ClientError:
-            size = None
-        with osh.progress_bar(total=size, desc=key) as bar:
-            s3.download_file(bucket, key, local_path, Callback=bar.update)
-
-    osh.checkfile(
-        local_path, msg=f"Download failed (file missing or empty): {local_path}", check_empty=True
-    )
-    logger.info("S3 download OK: s3://%s/%s → %s", bucket, key, local_path)
-    return local_path
-
-
-def delete(s3_address: str, cred: dict) -> bool:
-    """
-    Delete an S3 object. Returns True if the object is gone after the call
-    (including the case where it never existed — S3's delete is idempotent).
+    RuntimeError
+        When S3 refuses the delete, with the original error chained.
     """
     bucket, key = _split_s3_address(s3_address, cred["s3_bucket"])
     with get_client_s3(cred) as s3:
@@ -602,10 +669,26 @@ def list_prefix(prefix: str, cred: dict, *, max_keys: int = 1000) -> list[str]:
     Returns at most ``max_keys`` keys, ordered by S3's lexicographic
     response (no client-side sort). For very large prefixes, paginate
     via boto3 directly with ``get_client_s3``.
+
+    Parameters
+    ----------
+    prefix : str
+        Key prefix in the default bucket; a leading ``/`` is ignored.
+    cred : dict
+        Credentials dict from :func:`credentials`.
+    max_keys : int, optional
+        Most keys returned (default 1000).
+
+    Returns
+    -------
+    list of str
+        The keys, in S3's order.
     """
     bucket = cred["s3_bucket"]
     keys: list[str] = []
     with get_client_s3(cred) as s3:
+        # MaxItems stops the paginator itself; the check below also stops
+        # mid-page, so no extra page is ever requested.
         paginator = s3.get_paginator("list_objects_v2")
         for page in paginator.paginate(
             Bucket=bucket,
@@ -664,7 +747,19 @@ def make_bucket(bucket: str, cred: dict) -> None:
     """Create a bucket if it doesn't exist.
 
     Honors ``cred["s3_region"]`` for the LocationConstraint. No-op when
-    the bucket already exists and is owned by the credentials.
+    the bucket already exists.
+
+    Parameters
+    ----------
+    bucket : str
+        Bucket name.
+    cred : dict
+        Credentials dict from :func:`credentials`.
+
+    Raises
+    ------
+    botocore.exceptions.ClientError
+        On a refusal other than "bucket already exists".
     """
     region = cred.get("s3_region") or "us-east-1"
     with get_client_s3(cred) as s3:
@@ -679,6 +774,8 @@ def make_bucket(bucket: str, cred: dict) -> None:
                 )
             logger.info("S3 bucket created: %s (region=%s)", bucket, region)
         except botocore.exceptions.ClientError as err:
+            # MinIO answers BucketAlreadyExists where AWS says
+            # BucketAlreadyOwnedByYou: both mean nothing is left to do.
             code = err.response.get("Error", {}).get("Code", "")
             if code in {"BucketAlreadyOwnedByYou", "BucketAlreadyExists"}:
                 logger.info("S3 bucket already exists: %s", bucket)
@@ -757,3 +854,8 @@ def remote_tempfile(
             delete(s3_address, cred)
         except Exception as err:  # pragma: no cover
             logger.warning("S3 remote_tempfile cleanup failed for %s: %s", s3_address, err)
+
+
+# upload() and download() live with upload_many() / download_many(), of which
+# they are the one-file case; imported last because that module imports this one.
+from .transfers import download, upload  # noqa: E402, F401 (re-exported)

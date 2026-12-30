@@ -70,7 +70,18 @@ _SKIP_MARKERS = ["skip when", "do not fire", "do not use", "skip:"]
 
 
 def _frontmatter(text: str) -> str:
-    """Return the raw YAML frontmatter block of a SKILL.md, or an empty string."""
+    """Return the raw YAML frontmatter block of a SKILL.md, or an empty string.
+
+    Parameters
+    ----------
+    text : str
+        Whole content of ``SKILL.md``.
+
+    Returns
+    -------
+    str
+        The lines between the opening and closing ``---``, ``""`` without them.
+    """
     fm = re.search(r"^---\s*\n(.*?)\n---\s*\n", text, re.DOTALL)
     return fm.group(1) if fm else ""
 
@@ -195,7 +206,19 @@ def check(verbose: bool = False) -> list[str]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Console entry point. Exit 0 when every bucket is covered, 1 otherwise."""
+    """Console entry point. Exit 0 when every bucket is covered, 1 otherwise.
+
+    Parameters
+    ----------
+    argv : list of str, optional
+        Arguments; ``--list`` also prints the covered phrases. ``None``
+        reads ``sys.argv``.
+
+    Returns
+    -------
+    int
+        The exit code.
+    """
     args = argv if argv is not None else sys.argv[1:]
     verbose = "--list" in args
 

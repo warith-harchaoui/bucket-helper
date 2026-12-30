@@ -7,14 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (breaking)
+
+- **The command line keeps the suite's JSON contract.** `tempfile` prints one envelope, `{"ok": true, "data": {"s3_address": ..., "public_url": ...}, "error": null}`, in place of the bare object. A script reads `.data.s3_address` where it read `.s3_address`. The other commands keep their plain line and take `--json` to print the envelope. A failure under `--json` prints `{"ok": false, "data": null, "error": {"type", "message"}}` on stdout.
+- **`exists` exits 2 when the check could not run.** It exits 0 for an object that is there and 1 for one that is not, as before. A check that raised (bad credentials, unreachable endpoint) used to exit 1 too, so a script could not tell "absent" from "the check crashed".
+
+### Added
+
+- **Resumable, retried, verified transfers.** `upload` and `download` take `retries=3`, `resume=True` and `overwrite=True`, the flags of sftp-helper; `download` also takes `sha256`. Downloaded bytes land in `<file>.part`. After a cut it resumes with a ranged `GetObject`, in the same call or a later one. The object's ETag (`If-Match`) pins the version a resume continues. Size, then SHA-256, are checked before the file is renamed in one step. An upload of several parts finds its unfinished multipart upload on the next call, then sends only the parts S3 lacks or holds with another content. Only network errors are retried, with full-jitter backoff.
+
+- **`upload_many` and `download_many`.** Each takes a list of pairs, `(local_path, s3_address)` for an upload and `(s3_address, local_path)` for a download: the names, the argument order and the `overwrite` / `progress` flags of sftp-helper. One progress bar covers the whole batch. With `overwrite=False`, a file already in place with the same size is skipped. `download_many` checks each key of the batch before the first byte moves.
+- **Folders** in one call. `upload` of a directory sends the files under it below the prefix `s3_address`, hidden entries left out. `download` of an address ending in `/` brings the whole prefix back into a local directory. A key that would land outside that directory (`a/../../x`) is refused. The CLI takes both through `--input DIR` and `--key PREFIX/`.
+
 ### Changed
 
+- **Parts sized for each transfer.** Every upload and download used boto3's defaults: 8 MiB parts and 10 threads, whatever the object. Each part pays the pacing gap, so a large object spent much of its time waiting. The part size now grows with the object's size, up to the 10,000-part limit of AWS S3 and MinIO, then with the measured throughput (about 10 s per part, 256 MiB at most, from 5 MiB to 5 GiB). The parts travel one after the other over the one shared client. boto3's transfer manager (`TransferConfig`) is gone, so no upload or download opens a second connection.
+- **No upper bound on any dependency.** `click`, `os-helper`, `boto3`, `botocore`, `fastapi`, `uvicorn`, `python-multipart` and `fastmcp` keep their floor and lose their cap, which refused a newer release with no recorded reason. The test suite passes against os-helper 5.0.0.
+
 - **`bucket-helper-mcp` listens on port 8006 by default, instead of 8000.** Nine bricks of the suite shared port 8000, so no two of them ran side by side. The suite's Code Mode gateway, one MCP endpoint in front of every running brick, found none of them to reach. `--port` and `BUCKET_HELPER_PORT` choose another port as before.
-- **The Windows console fix comes from os-helper.** The cp1252 fix of the previous release now calls os-helper's `console_never_refuses_a_character()` in place of a local copy of that function. os-helper 4.3.0 is the new minimum.
+- **The Windows console fix comes from os-helper.** The cp1252 fix of the previous release now calls os-helper's `console_never_refuses_a_character()` in place of a local copy of that function. os-helper 4.4.0 is the new minimum: the folder walk skips hidden entries through `folder_description(skip_hidden=True)`, while `sha256_file` hashes a downloaded file.
 - **The MCP (Model Context Protocol) surface runs on FastMCP.** Installing the `[mcp]` extra now pulls `fastmcp` in place of `fastapi-mcp` and its `mcp<2` cap, which clashed with every package needing version 2 of the `mcp` library. Python 3.11 and later get fastmcp 4, built on `mcp` 2.x, while Python 3.10 gets fastmcp 3, which stays on `mcp` 1.x. Every HTTP route is published as a tool at the same `/mcp` path, as before.
 
 ### Fixed
 
+- **`POST /download` of an absent key returns 404.** It returned 502, as if the store had failed. A key ending in `/` now returns 400, since the route sends back one object.
+- **`--help` shows each command summary whole.** `download`, `exists` and `upload` lost the end of their line to click's truncation (`to...`).
+- **An empty file uploads and downloads.** `upload` refused a 0-byte file and `download` raised on an empty object. S3 stores objects "from zero to 50 TB". Both now pass through, in a batch as well as alone.
 - **A settings file no longer borrows an endpoint from the shell.** Before this fix, a `settings.yaml` written for AWS took the `S3_ENDPOINT_URL` left in the shell for a MinIO server. The AWS keys then signed requests sent to that MinIO. Optional keys now come only from the source that supplied the four required ones: the file, or the environment when no file holds them. Beside a complete file, an exported variable is ignored. One warning names it, without its value. Whoever kept the endpoint in the shell next to a file now writes it in the file.
 - **The quick start runs as written.** `settings.yaml.example` is missing from the PyPI package, so its `cp` failed. A shell heredoc now writes the configuration file. The quick start opens on a local MinIO server ready to copy (`docker run`, credentials `minioadmin`). A test replays the block against moto, a mock of S3.
 - **`bucket-helper-mcp` without its extra prints one line.** A missing extra ended in a traceback that buried the install command. The command, `--help` included, now prints that command (`pip install "bucket-helper[mcp]"`) on one line and exits 1. A library import of the module raises `ImportError` as before.
