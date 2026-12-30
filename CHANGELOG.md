@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **More plumbing comes from os-helper, now required at 5.0.0 or later.** The HTTP API makes and removes its scratch folders through os-helper. The in-memory key of a cached client hashes the secret through `osh.hash_string(algorithm="sha256")`, the same SHA-256 as before.
+- **The command line and the MCP server set up logging once.** Warnings and errors reach stderr in the suite's format; INFO lines stay quiet. stdout keeps only the JSON a script reads.
 - **Parts sized for each transfer.** Every upload and download used boto3's defaults: 8 MiB parts and 10 threads, whatever the object. Each part pays the pacing gap, so a large object spent much of its time waiting. The part size now grows with the object's size, up to the 10,000-part limit of AWS S3 and MinIO, then with the measured throughput (about 10 s per part, 256 MiB at most, from 5 MiB to 5 GiB). The parts travel one after the other over the one shared client. boto3's transfer manager (`TransferConfig`) is gone, so no upload or download opens a second connection.
 - **No upper bound on any dependency.** `click`, `os-helper`, `boto3`, `botocore`, `fastapi`, `uvicorn`, `python-multipart` and `fastmcp` keep their floor and lose their cap, which refused a newer release with no recorded reason. The test suite passes against os-helper 5.0.0.
 

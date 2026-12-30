@@ -37,6 +37,7 @@ Warith Harchaoui, Ph.D. — https://linkedin.com/in/warith-harchaoui/
 
 from __future__ import annotations
 
+import logging
 import sys
 from collections.abc import Callable
 from typing import Any
@@ -519,6 +520,8 @@ def main() -> None:
     through untouched.
     """
     osh.console_never_refuses_a_character()
+    # Diagnostics to stderr, warnings and up only: stdout carries the JSON.
+    osh.init_logging(level=logging.WARNING, stdout=False)
     try:
         cli()
     except Exception as err:  # noqa: BLE001 — last resort: see docstring

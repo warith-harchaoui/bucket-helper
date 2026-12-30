@@ -59,12 +59,12 @@ from __future__ import annotations
 
 import os
 import shutil
-import tempfile
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _pkg_version
 from pathlib import Path
 
 import botocore.exceptions
+import os_helper as osh
 
 try:
     from fastapi import (
@@ -328,9 +328,9 @@ def _cleanup(*paths) -> None:
         try:
             path = Path(p)
             if path.is_dir():
-                shutil.rmtree(path, ignore_errors=True)
+                osh.remove_directory(str(path))
             elif path.exists():
-                path.unlink(missing_ok=True)
+                osh.remove_files([str(path)])
         except Exception:
             pass
 
@@ -343,7 +343,7 @@ def _new_tmpdir() -> Path:
     pathlib.Path
         A new, empty ``bucket-helper-*`` directory; the caller removes it.
     """
-    return Path(tempfile.mkdtemp(prefix="bucket-helper-"))
+    return Path(osh.make_temporary_directory(prefix="bucket-helper-"))
 
 
 # ---------------------------------------------------------------------------

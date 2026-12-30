@@ -25,11 +25,14 @@ Warith Harchaoui, Ph.D. — https://linkedin.com/in/warith-harchaoui/
 
 from __future__ import annotations
 
+import logging
 import os
 import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
+
+import os_helper as osh
 
 try:
     from fastmcp import FastMCP
@@ -106,6 +109,9 @@ def main(argv: list[str] | None = None) -> None:
     # Imported here: a library import of this module needs neither click
     # nor uvicorn.
     import click
+
+    # Diagnostics to stderr, warnings and up only, in the suite's format.
+    osh.init_logging(level=logging.WARNING, stdout=False)
 
     @click.command(context_settings={"help_option_names": ["-h", "--help"]})
     @click.option("--host", envvar="BUCKET_HELPER_HOST", default="127.0.0.1", show_default=True)

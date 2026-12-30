@@ -48,7 +48,6 @@ from __future__ import annotations
 
 import atexit
 import contextlib
-import hashlib
 import logging
 import os
 import secrets
@@ -64,10 +63,9 @@ import os_helper as osh
 
 logger = logging.getLogger(__name__)
 
-# Diagnostics go through os-helper's logging surface (``osh.info`` /
-# ``osh.warning`` / ``osh.error``) rather than stdlib ``logging`` or bare
-# ``print(...)``. This is the suite-wide convention: verbosity is controlled
-# from one place across every AI-Helpers package, so callers tune it once.
+# Diagnostics go through this module logger rather than bare ``print(...)``.
+# The suite-wide convention: libraries only emit records; the entry points
+# configure handlers once, through ``osh.init_logging``.
 
 # ---------------------------------------------------------------------------
 # Credentials loader
@@ -349,7 +347,7 @@ def _client_key(cred: dict) -> tuple:
         key is safe to keep in memory dumps and logs.
     """
     # Hash the secret: a rotated secret still gets a fresh client.
-    secret_digest = hashlib.sha256(str(cred["s3_secret_key"]).encode("utf-8")).hexdigest()
+    secret_digest = osh.hash_string(str(cred["s3_secret_key"]), algorithm="sha256")
     return (
         str(cred["s3_access_key"]),
         secret_digest,

@@ -84,3 +84,31 @@ def test_main_prints_clean_error_not_traceback(monkeypatch, capsys):
     captured = capsys.readouterr()
     assert captured.err.startswith("Error: ")
     assert "Traceback" not in captured.err
+
+
+def test_main_sends_warnings_to_stderr_and_keeps_stdout_clean(monkeypatch, capsys):
+    """``main()`` sets up logging: a warning reaches stderr, never stdout.
+
+    stdout carries the JSON envelope a script parses, so a log line there
+    would break it; an INFO line stays quiet at the default verbosity.
+    """
+    import logging
+
+    import bucket_helper.cli as cli_module
+
+    def fake_cli() -> None:
+        log = logging.getLogger("bucket_helper.main")
+        log.info("quiet detail")
+        log.warning("loud warning")
+
+    root = logging.getLogger()
+    saved = (root.handlers[:], root.level)
+    monkeypatch.setattr(cli_module, "cli", fake_cli)
+    try:
+        cli_module.main()
+        captured = capsys.readouterr()
+    finally:
+        root.handlers[:], root.level = saved[0], saved[1]
+    assert captured.out == ""
+    assert "loud warning" in captured.err
+    assert "quiet detail" not in captured.err
