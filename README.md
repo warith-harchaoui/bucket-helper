@@ -269,7 +269,7 @@ A large object travels in parts, one request each (S3 calls this a multipart upl
 | No measurement yet | boto3's 8 MiB |
 | Bounds | 5 MiB to 5 GiB |
 
-Every request pays the pacing gap of 0.3 to 1.5 s. A part of 10 s keeps that wait under a tenth of the transfer. The parts travel one after the other over the one client that `get_client_s3` keeps per credential set, so a transfer never opens a second connection to the server. A file up to one part, or up to 8 MiB, goes in a single `PutObject`. An empty file becomes an empty object, as AWS allows ("from zero to 50 TB").
+Every request pays the pacing gap of 0.3 to 1.5 s. A part of 10 s keeps that wait under a tenth of the transfer. The parts travel one after the other over the one client that `get_client_s3` keeps per credential set, so a transfer never opens a second connection to the server. A file that fits in one part (8 MiB at least) goes in a single `PutObject`. An empty file becomes an empty object, as AWS allows ("from zero to 50 TB").
 
 ## Resume, retries and SHA-256
 

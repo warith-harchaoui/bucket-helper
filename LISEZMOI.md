@@ -277,7 +277,7 @@ Un gros objet voyage en morceaux, une requête chacun (S3 appelle cela un envoi 
 | Pas encore de mesure | les 8 Mio de boto3 |
 | Bornes | de 5 Mio à 5 Gio |
 
-Chaque requête paie la pause de cadence, de 0,3 à 1,5 s. Avec un morceau de 10 s, cette attente reste sous le dixième du transfert. Les morceaux partent l'un après l'autre sur le client unique que `get_client_s3` garde pour chaque jeu d'identifiants, si bien qu'un transfert n'ouvre jamais de seconde connexion vers le serveur. Un fichier d'un morceau, ou de 8 Mio, part en un seul `PutObject`. Un fichier vide devient un objet vide, ce qu'AWS admet (« from zero to 50 TB »).
+Chaque requête paie la pause de cadence, de 0,3 à 1,5 s. Avec un morceau de 10 s, cette attente reste sous le dixième du transfert. Les morceaux partent l'un après l'autre sur le client unique que `get_client_s3` garde pour chaque jeu d'identifiants, si bien qu'un transfert n'ouvre pas de seconde connexion vers le serveur. Un fichier qui tient dans un morceau (8 Mio au moins) part en un seul `PutObject`. Un fichier vide devient un objet vide, ce qu'AWS admet (« from zero to 50 TB »).
 
 ## Reprise, nouvelles tentatives et SHA-256
 
