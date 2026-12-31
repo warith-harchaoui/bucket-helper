@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-31
+
 ### Changed (breaking)
 
 - **The command line keeps the suite's JSON contract.** `tempfile` prints one envelope, `{"ok": true, "data": {"s3_address": ..., "public_url": ...}, "error": null}`, in place of the bare object. A script reads `.data.s3_address` where it read `.s3_address`. The other commands keep their plain line and take `--json` to print the envelope. A failure under `--json` prints `{"ok": false, "data": null, "error": {"type", "message"}}` on stdout.
