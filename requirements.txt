@@ -9,7 +9,7 @@
 # The os-helper pin is kept in lock-step with the release tag below.
 
 # --- Suite dependency -----------------------------------------------------
-os-helper>=5.0.0
+os-helper>=5.2.0
 # --- Core runtime ---------------------------------------------------------
 boto3>=1.34
 botocore>=1.34

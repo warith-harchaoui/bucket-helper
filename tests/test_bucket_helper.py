@@ -7,6 +7,7 @@ behind the ``integration`` marker.
 """
 
 import json
+import re
 
 import pytest
 import yaml
@@ -132,6 +133,17 @@ def test_upload_random_key_when_address_empty(s3_cred, tmp_path):
     assert uri.startswith("s3://test-bucket/")
     assert uri.endswith(".bin")
     assert bh.exists(uri, s3_cred) is True
+
+
+def test_upload_random_key_is_128_bits_of_hex(s3_cred, tmp_path):
+    # The minted name keeps the documented format: 32 lowercase hex
+    # characters (128 bits) before the extension, fresh on every call.
+    src = tmp_path / "anon.bin"
+    src.write_bytes(b"\x00")
+    names = {bh.upload(str(src), s3_cred).rsplit("/", 1)[1] for _ in range(3)}
+    assert len(names) == 3
+    for name in names:
+        assert re.fullmatch(r"[0-9a-f]{32}\.bin", name), name
 
 
 def test_upload_random_key_honors_s3_prefix(s3_cred, tmp_path):

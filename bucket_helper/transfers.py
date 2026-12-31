@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import logging
 import os
-import secrets
 
 import botocore.exceptions
 import os_helper as osh
@@ -696,7 +695,7 @@ def upload(
         _, _, ext = osh.folder_name_ext(local_path)
         prefix = cred.get("s3_prefix")
         prefix = "" if osh.emptystring(prefix) else prefix.strip("/") + "/"
-        name = secrets.token_hex(16)
+        name = osh.random_name(size=32)
         if not osh.emptystring(ext):
             name = f"{name}.{ext.lstrip('.')}"
         s3_address = f"{prefix}{name}"
