@@ -235,6 +235,16 @@ def test_remote_tempfile_cleans_on_exception(s3_cred, tmp_path):
     assert bh.exists(seen["addr"], s3_cred) is False
 
 
+def test_remote_tempfile_name_is_128_bits_of_hex(s3_cred):
+    names = set()
+    for _ in range(3):
+        with bh.remote_tempfile(s3_cred, ext="json") as (addr, _url):
+            names.add(addr.rsplit("/", 1)[1])
+    assert len(names) == 3
+    for name in names:
+        assert re.fullmatch(r"[0-9a-f]{32}\.json", name), name
+
+
 def test_remote_tempfile_uses_default_s3_prefix(s3_cred, tmp_path):
     cred = {**s3_cred, "s3_prefix": "uploads"}
     with bh.remote_tempfile(cred) as (addr, url):

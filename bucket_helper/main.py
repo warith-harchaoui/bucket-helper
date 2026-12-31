@@ -828,7 +828,8 @@ def remote_tempfile(
     ...     # publish `url` somewhere, e.g. trigger a webhook
     >>> # the object is gone after the block — even if the body raised.
     """
-    name = secrets.token_hex(16)
+    # 32 hex characters, 128 bits: no two callers reserve the same key.
+    name = osh.random_name(size=32)
     if not osh.emptystring(ext):
         name = f"{name}.{ext.lstrip('.')}"
 
